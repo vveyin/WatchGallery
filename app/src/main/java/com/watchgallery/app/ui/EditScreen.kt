@@ -629,14 +629,17 @@ fun EditScreen(
                                         // 单击/双击文本框由文本框层处理（双击进入输入抽屉）
                                     } else if (tool == EditTool.TEXT && editingId == null) {
                                         val bp = toBitmap(down.position)
-                                        val x = bp.x.coerceIn(0f, bmpW.toFloat())
-                                        val y = bp.y.coerceIn(0f, bmpH.toFloat())
                                         val size = (bmpH * 0.075f).coerceIn(18f, 120f)
-                                        val id = nextBoxId++
-                                        val lum = luminance(bmp, x, y, size)
                                         // 默认框宽取图宽的四成左右，保证一开始就能排下一句话；
                                         // 高度不用存——随文字折行自动伸展
                                         val defW = (bmpW * 0.4f).coerceIn(size * 4f, bmpW.toFloat())
+                                        // 松手位置即文本框中心：左上角由中心反推半个框宽 / 半个框高。
+                                        // 空文本框高 = 1 行 × 行高(size*1.25)，与 estimateBoxHeight 一致。
+                                        val initH = size * 1.25f
+                                        val x = bp.x - defW / 2f
+                                        val y = bp.y - initH / 2f
+                                        val id = nextBoxId++
+                                        val lum = luminance(bmp, bp.x, bp.y, size)
                                         boxes = boxes + TextBox(
                                             id = id, x = x, y = y, text = "",
                                             sizePx = size,
@@ -711,13 +714,8 @@ fun EditScreen(
                                         transformOrigin = TransformOrigin(0.5f, 0.5f)
                                         rotationZ = box.rotation
                                     }
-                                    // 内部透明：不铺底色，只有文字可见（框线在选中时由 border 画出）
-                                    .then(
-                                        if (selected) Modifier
-                                            .border(1.5.dp, frameColor, RoundedCornerShape(3.dp))
-                                            .padding(2.dp)
-                                        else Modifier.padding(2.dp)
-                                    )
+                                    // 内部透明：不铺底色，只有文字可见。
+                                    // 框线改画在内层「框 Box」（只包文字）上，按钮移到框外、不被框线框住。
                                     .then(
                                         if (boxEnabled) Modifier
                                             // 一个手势入口统一处理：单击选中 / 双击输入 / 单指移动 / 双指捏合缩放
@@ -850,60 +848,46 @@ fun EditScreen(
                                                 modifier = Modifier.size(14.dp)
                                             )
                                         }
-                                    }
-
-                                    Text(
-                                        text = box.text.ifBlank { if (focused) "输入文字…" else " " },
-                                        style = TextStyle(
-                                            color = if (box.text.isBlank() && focused) {
-                                                Color(0x88FFFFFF)
-                                            } else {
-                                                Color(box.color)
-                                            },
-                                            fontSize = with(density) { (box.sizePx * sf).toSp() },
-                                            lineHeight = with(density) { (box.sizePx * sf * 1.25f).toSp() },
-                                            fontWeight = FontWeight.Medium
-                                        ),
-                                        softWrap = true,
-                                        // 不限制行数：文字在当前宽度下自动折行，超出就往下顺延
-                                        maxLines = Int.MAX_VALUE
-                                    )
-
-                                    // ── 下：移动键（按住拖动平移文本框，不改变字号/宽度/旋转）──
-                                    if (selected && boxEnabled) {
+                                        // 细连线：宽度与框描边同粗（1.5.dp），颜色同框色
                                         Box(
                                             Modifier
-                                                .size(22.dp)
-                                                .clip(CircleShape)
+                                                .width(1.5.dp)
+                                                .height(10.dp)
                                                 .background(frameColor)
-                                                .pointerInput(box.id, sf) {
-                                                    detectDragGestures(
-                                                        onDragStart = { selectedBoxId = box.id },
-                                                        onDrag = { change, amount ->
-                                                            change.consume()
-                                                            boxes = boxes.map { b ->
-                                                                if (b.id != box.id) b else b.copy(
-                                                                    x = (b.x + amount.x / sf).coerceIn(-bmpW * 8f, bmpW * 8f),
-                                                                    y = (b.y + amount.y / sf).coerceIn(-bmpH * 8f, bmpH * 8f)
-                                                                )
-                                                            }
-                                                        }
-                                                    )
-                                                },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                Icons.Filled.OpenWith, null,
-                                                tint = if (box.bgColor == 0xFFFFFFFF.toInt()) Color.Gray else Color.White,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                        }
+                                        )
                                     }
-                                }
 
-                                // ── 左右边中点的圆手柄：仅选中且可操作时显示 ──
-                                // 拖改宽度（widthPx）；框高不存固定值，随文字折行自动伸展
-                                if (selected && boxEnabled) {
+                                    // 上细连线之后是文字框本体：描边只包文字
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .then(
+                                                if (selected) Modifier
+                                                    .border(1.5.dp, frameColor, RoundedCornerShape(3.dp))
+                                                    .padding(2.dp)
+                                                else Modifier.padding(2.dp)
+                                            )
+                                    ) {
+                                        Text(
+                                            text = box.text.ifBlank { if (focused) "输入文字…" else " " },
+                                            style = TextStyle(
+                                                color = if (box.text.isBlank() && focused) {
+                                                    Color(0x88FFFFFF)
+                                                } else {
+                                                    Color(box.color)
+                                                },
+                                                fontSize = with(density) { (box.sizePx * sf).toSp() },
+                                                lineHeight = with(density) { (box.sizePx * sf * 1.25f).toSp() },
+                                                fontWeight = FontWeight.Medium
+                                            ),
+                                            softWrap = true,
+                                            // 不限制行数：文字在当前宽度下自动折行，超出就往下顺延
+                                            maxLines = Int.MAX_VALUE
+                                        )
+
+                                        // ── 左右边中点的圆手柄：仅选中且可操作时显示 ──
+                                        // 拖改宽度（widthPx）；框高不存固定值，随文字折行自动伸展
+                                        if (selected && boxEnabled) {
                                     // 圆点用与框线相同的颜色（白 / 淡灰），跟着框色一起变
                                     val handleColor = frameColor
                                     val handleR = 5.dp
@@ -957,8 +941,49 @@ fun EditScreen(
                                             )
                                         }
 
-                                    Box(edgeHandle(0).align(Alignment.CenterStart))
-                                    Box(edgeHandle(1).align(Alignment.CenterEnd))
+                                        Box(edgeHandle(0).align(Alignment.CenterStart))
+                                        Box(edgeHandle(1).align(Alignment.CenterEnd))
+                                        }
+                                    }
+
+                                    // ── 框外·下：细连线 + 移动键 ──
+                                    // 与上细线、上按钮严格对称，整体垂直中心仍落在文字中点
+                                    if (selected && boxEnabled) {
+                                        Box(
+                                            Modifier
+                                                .width(1.5.dp)
+                                                .height(10.dp)
+                                                .background(frameColor)
+                                        )
+                                        // 移动键：按住拖动平移文本框，不改变字号/宽度/旋转
+                                        Box(
+                                            Modifier
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .background(frameColor)
+                                                .pointerInput(box.id, sf) {
+                                                    detectDragGestures(
+                                                        onDragStart = { selectedBoxId = box.id },
+                                                        onDrag = { change, amount ->
+                                                            change.consume()
+                                                            boxes = boxes.map { b ->
+                                                                if (b.id != box.id) b else b.copy(
+                                                                    x = (b.x + amount.x / sf).coerceIn(-bmpW * 8f, bmpW * 8f),
+                                                                    y = (b.y + amount.y / sf).coerceIn(-bmpH * 8f, bmpH * 8f)
+                                                                )
+                                                            }
+                                                        }
+                                                    )
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.OpenWith, null,
+                                                tint = if (box.bgColor == 0xFFFFFFFF.toInt()) Color.Gray else Color.White,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

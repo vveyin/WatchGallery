@@ -796,38 +796,6 @@ fun PhotoViewerScreen(
                             .padding(start = 14.dp, end = 14.dp, bottom = 6.dp)
                     )
 
-                    // ── 顶部两个图标按钮：旋转（顺时针 +90°）/ 回原（缩放+平移+旋转复位）──
-                    // 只放图标、不显示文字；并排居中。旋转只作用于当前这张的显示，不落盘。
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 6.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = { rotation = (rotation + 90f) % 360f },
-                            modifier = Modifier.size(38.dp)
-                        ) {
-                            Icon(
-                                Icons.Filled.RotateRight, "旋转",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        IconButton(
-                            onClick = { resetZoom() },
-                            modifier = Modifier.size(38.dp)
-                        ) {
-                            Icon(
-                                Icons.Filled.RestartAlt, "回原",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-
                     // ── 操作项列表：未来加功能往下加 item 即可，超出一屏可滚动 ──
                     ScalingScrollColumn(
                         crownEvents = crownEvents,
@@ -836,6 +804,38 @@ fun PhotoViewerScreen(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
+                        // 旋转（顺时针 +90°）/ 回原（缩放+平移+旋转复位）：并排两个纯图标按钮，
+                        // 作为列表项放在最前面。旋转只作用于当前这张的显示，不落盘。
+                        item(key = "viewer_rotate_reset") {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(
+                                    onClick = { rotation = (rotation + 90f) % 360f },
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.RotateRight, "旋转",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                IconButton(
+                                    onClick = { resetZoom() },
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.RestartAlt, "回原",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        }
+
                         item(key = "viewer_edit") {
                             Button(
                                 onClick = {
