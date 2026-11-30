@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Flip
+import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -153,7 +154,9 @@ private data class TextBox(
     /** 框宽（原图像素）：决定一行排多少字，超出自动换行；左右手柄拖动可改 */
     val widthPx: Float,
     /** 框线与两侧圆点的颜色（ARGB）：白 / 淡灰；框内部透明，只有文字可见 */
-    val bgColor: Int = 0xFFFFFFFF.toInt()
+    val bgColor: Int = 0xFFFFFFFF.toInt(),
+    /** 文本框旋转角度（度）：按住「旋转键」拖动，以框中心为轴旋转 + 缩放 */
+    val rotation: Float = 0f
 )
 
 /**
@@ -279,7 +282,7 @@ fun EditScreen(
         val bmp = sourceBitmap ?: return
         saving = true
         val stamps = boxes.filter { it.text.isNotBlank() }.map {
-            TextStamp(it.x, it.y, it.text, it.sizePx, it.color, it.widthPx, it.bgColor)
+            TextStamp(it.x, it.y, it.text, it.sizePx, it.color, it.widthPx, it.bgColor, it.rotation)
         }
         viewModel.saveEditedImage(
             bmp, adjustments, rotation, flipH, flipV,
@@ -702,6 +705,12 @@ fun EditScreen(
                                             (box.y * sf).roundToInt()
                                         )
                                     }
+                                    // 文本框自身旋转：以框内容中心为轴（transformOrigin=Center），
+                                    // 边框、文字、左右手柄一起转，和保存时的 canvas.rotate 同一锚点。
+                                    .graphicsLayer {
+                                        transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                        rotationZ = box.rotation
+                                    }
                                     // 内部透明：不铺底色，只有文字可见（框线在选中时由 border 画出）
                                     .then(
                                         if (selected) Modifier
@@ -792,8 +801,57 @@ fun EditScreen(
                                     )
                             ) {
                                 Column(
-                                    Modifier.width(with(density) { (box.widthPx * sf).toDp() })
+                                    Modifier.width(with(density) { (box.widthPx * sf).toDp() }),
+                                    horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
+                                    // ── 上：旋转键（按住拖动：横向旋转 / 纵向缩放，均以框中心为轴）──
+                                    // 按钮尺寸固定 dp，不随文本框字号变大；底色=框色，图标取反色保证可见。
+                                    // 上下各放一个对称的按钮，内容垂直中心仍落在文字中点，旋转轴与保存一致。
+                                    if (selected && boxEnabled) {
+                                        Box(
+                                            Modifier
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .background(frameColor)
+                                                .pointerInput(box.id, sf) {
+                                                    detectDragGestures(
+                                                        onDragStart = { selectedBoxId = box.id },
+                                                        onDrag = { change, amount ->
+                                                            change.consume()
+                                                            boxes = boxes.map { b ->
+                                                                if (b.id != box.id) b else {
+                                                                    // 旋转 + 缩放都以框中心为轴：
+                                                                    // 缩放改的是 sizePx/widthPx，同步回推 x/y 保持中心不动。
+                                                                    val ns = (b.sizePx * (1f - amount.y * 0.01f))
+                                                                        .coerceIn(8f, bmpH * 0.4f)
+                                                                    val ratio = ns / b.sizePx
+                                                                    val nw = (b.widthPx * ratio)
+                                                                        .coerceIn(ns * 2f, bmpW * 8f)
+                                                                    val oh = estimateBoxHeight(b)
+                                                                    val cx = b.x + b.widthPx / 2f
+                                                                    val cy = b.y + oh / 2f
+                                                                    b.copy(
+                                                                        rotation = (b.rotation + amount.x * 0.6f) % 360f,
+                                                                        sizePx = ns,
+                                                                        widthPx = nw,
+                                                                        x = cx - nw / 2f,
+                                                                        y = cy - oh * ratio / 2f
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    )
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.RotateRight, null,
+                                                tint = if (box.bgColor == 0xFFFFFFFF.toInt()) Color.Gray else Color.White,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    }
+
                                     Text(
                                         text = box.text.ifBlank { if (focused) "输入文字…" else " " },
                                         style = TextStyle(
@@ -810,6 +868,37 @@ fun EditScreen(
                                         // 不限制行数：文字在当前宽度下自动折行，超出就往下顺延
                                         maxLines = Int.MAX_VALUE
                                     )
+
+                                    // ── 下：移动键（按住拖动平移文本框，不改变字号/宽度/旋转）──
+                                    if (selected && boxEnabled) {
+                                        Box(
+                                            Modifier
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .background(frameColor)
+                                                .pointerInput(box.id, sf) {
+                                                    detectDragGestures(
+                                                        onDragStart = { selectedBoxId = box.id },
+                                                        onDrag = { change, amount ->
+                                                            change.consume()
+                                                            boxes = boxes.map { b ->
+                                                                if (b.id != box.id) b else b.copy(
+                                                                    x = (b.x + amount.x / sf).coerceIn(-bmpW * 8f, bmpW * 8f),
+                                                                    y = (b.y + amount.y / sf).coerceIn(-bmpH * 8f, bmpH * 8f)
+                                                                )
+                                                            }
+                                                        }
+                                                    )
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.OpenWith, null,
+                                                tint = if (box.bgColor == 0xFFFFFFFF.toInt()) Color.Gray else Color.White,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    }
                                 }
 
                                 // ── 左右边中点的圆手柄：仅选中且可操作时显示 ──

@@ -49,7 +49,9 @@ data class TextStamp(
     /** 文本框的宽度（原图像素）。null = 旧格式：按不换行单行绘制 */
     val widthPx: Float? = null,
     /** 文本框底色（ARGB）。0 = 无底色（旧格式兼容），如 0xFFFFFFFF 白、0xFFD6D6D6 淡灰 */
-    val bgColor: Int = 0
+    val bgColor: Int = 0,
+    /** 文本框旋转角度（度）：以框中心为轴；0 = 不旋转（旧格式兼容） */
+    val rotation: Float = 0f
 )
 
 object ImageEditor {
@@ -226,10 +228,20 @@ object ImageEditor {
             }
             // 框内部透明：只烘焙文字，不再铺白/淡灰底色（与编辑页预览一致，所见即所得）。
             // bgColor 现在只表示编辑时的框线/圆点颜色，不进入成品。
+            // rotation：以框中心为轴旋转绘制（与预览 graphicsLayer.rotationZ 同一套锚点）。
+            val rotated = t.rotation % 360f
+            if (rotated != 0f) {
+                val boxW = t.widthPx ?: 0f
+                val cx = t.x + boxW / 2f
+                val cy = t.y + lines.size * lineH / 2f
+                canvas.save()
+                canvas.rotate(rotated, cx, cy)
+            }
             lines.forEachIndexed { i, line ->
                 // y 是文本框左上角，绘制时换算到基线；超出框高的行继续往下顺延
                 canvas.drawText(line, t.x, t.y + (-paint.ascent()) + i * lineH, paint)
             }
+            if (rotated != 0f) canvas.restore()
         }
         return result
     }
