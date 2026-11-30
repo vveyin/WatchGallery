@@ -41,7 +41,9 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.RestoreFromTrash
+import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.Button
@@ -192,6 +194,9 @@ fun PhotoViewerScreen(
     }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+    // 查看大图的旋转角度（0/90/180/270），只作用于当前这张的显示、不落盘改原图。
+    // 换图时复位到 0；点「回原」一并复位。
+    var rotation by remember { mutableFloatStateOf(0f) }
 
     // 翻页位移：0 表示正好停在第 index 张，负值表示画面向上偏移（正在翻向下一张）
     var pageOffset by remember { mutableFloatStateOf(0f) }
@@ -321,15 +326,16 @@ fun PhotoViewerScreen(
     fun resetZoom() {
         scale = 1f
         offset = Offset.Zero
+        rotation = 0f
     }
 
-    // 双击复位缩放；单击什么都不做（名字固定在抽屉顶部，不再点一下弹一条）
+    // 双击放大一档（和顶部放大按钮同步长）；单击什么都不做（名字固定在抽屉顶部）
     var lastTapAt by remember { mutableLongStateOf(0L) }
     fun handleTap() {
         val now = SystemClock.uptimeMillis()
         if (lastTapAt != 0L && now - lastTapAt <= 280L) {
             lastTapAt = 0L
-            resetZoom()
+            setScale(scale + 0.3f)
         } else {
             lastTapAt = now
         }
@@ -426,6 +432,7 @@ fun PhotoViewerScreen(
                 pageOffset += delta * pageH
                 scale = 1f
                 offset = Offset.Zero
+                rotation = 0f
                 // 换了张图，抽屉背景也得跟着换 —— 只在抽屉收起时拍，才不含面板
                 if (!drawerVisible && blurEnabled && window != null) {
                     BlurBackdrop.refreshSoon(window, 360, BlurBackdrop.Channel.VIEWER)
@@ -545,6 +552,7 @@ fun PhotoViewerScreen(
                                         transformOrigin = TransformOrigin(0.5f, 0.5f)
                                         scaleX = scale
                                         scaleY = scale
+                                        rotationZ = rotation
                                         translationX = offset.x
                                         translationY = offset.y
                                     }
@@ -561,6 +569,7 @@ fun PhotoViewerScreen(
                                         transformOrigin = TransformOrigin(0.5f, 0.5f)
                                         scaleX = if (d == 0) scale else 1f
                                         scaleY = if (d == 0) scale else 1f
+                                        rotationZ = if (d == 0) rotation else 0f
                                         translationX = if (d == 0) offset.x else 0f
                                         translationY = if (d == 0) offset.y else 0f
                                         val base = if (useThumb) bigAlpha
@@ -786,6 +795,38 @@ fun PhotoViewerScreen(
                             .fillMaxWidth()
                             .padding(start = 14.dp, end = 14.dp, bottom = 6.dp)
                     )
+
+                    // ── 顶部两个图标按钮：旋转（顺时针 +90°）/ 回原（缩放+平移+旋转复位）──
+                    // 只放图标、不显示文字；并排居中。旋转只作用于当前这张的显示，不落盘。
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = { rotation = (rotation + 90f) % 360f },
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.RotateRight, "旋转",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        IconButton(
+                            onClick = { resetZoom() },
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.RestartAlt, "回原",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
 
                     // ── 操作项列表：未来加功能往下加 item 即可，超出一屏可滚动 ──
                     ScalingScrollColumn(
