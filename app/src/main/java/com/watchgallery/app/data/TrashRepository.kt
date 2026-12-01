@@ -67,7 +67,8 @@ class TrashRepository(private val context: Context) {
                     originalDateAdded = o.optLong("originalDateAdded", o.getLong("deletedAt")),
                     // 软删除：原图仍在 MediaStore，只是被隐藏；恢复=取消隐藏，彻底删除=系统删原图
                     softDeleted = o.optBoolean("softDeleted", false),
-                    originalUri = o.optString("originalUri", "")
+                    originalUri = o.optString("originalUri", ""),
+                    durationMs = o.optLong("durationMs", 0L)
                 )
             }.toMutableList()
         } catch (_: Exception) {
@@ -89,6 +90,7 @@ class TrashRepository(private val context: Context) {
                 put("originalDateAdded", e.originalDateAdded)
                 put("softDeleted", e.softDeleted)
                 put("originalUri", e.originalUri)
+                put("durationMs", e.durationMs)
             })
         }
         prefs.edit().putString("entries", arr.toString()).apply()
@@ -110,7 +112,10 @@ class TrashRepository(private val context: Context) {
                     bucketName = "最近删除",
                     mimeType = e.mimeType,
                     size = f.length(),
-                    folderPath = e.originalFolder
+                    folderPath = e.originalFolder,
+                    // 备份保留了原始 mimeType：video/* 即视频，回收站据此分屏 / 显示时长角标
+                    isVideo = e.mimeType.startsWith("video/"),
+                    durationMs = e.durationMs
                 )
             }
 
@@ -160,7 +165,8 @@ class TrashRepository(private val context: Context) {
                     // 记住原图时间（相册按它倒序排）；恢复时写回，保持原来的时间顺序
                     originalDateAdded = photo.dateAdded,
                     softDeleted = softDelete,
-                    originalUri = if (softDelete) photo.uri.toString() else ""
+                    originalUri = if (softDelete) photo.uri.toString() else "",
+                    durationMs = photo.durationMs
                 )
             } catch (_: Exception) {
                 ok = false
@@ -268,6 +274,9 @@ class TrashRepository(private val context: Context) {
         }
 
     private fun insertToMediaStore(entry: TrashEntry, backup: File, keepOriginalDate: Boolean): Uri? {
+        // 视频要回到 Video 表，图片回 Images 表；两张表同名列（display_name / mime_type /
+        // width / height / relative_path / is_pending）取值完全一致，用 Images 的常量写两表都成立。
+        val isVideo = entry.mimeType.startsWith("video/")
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, "RESTORE_${entry.displayName}")
             put(MediaStore.Images.Media.MIME_TYPE, entry.mimeType)
@@ -275,21 +284,34 @@ class TrashRepository(private val context: Context) {
             // 大图页按 0 尺寸解码/定位会异常（点进去一片空白或显示错位），这是恢复图点不开的根因之一。
             if (entry.width > 0) put(MediaStore.Images.Media.WIDTH, entry.width)
             if (entry.height > 0) put(MediaStore.Images.Media.HEIGHT, entry.height)
+            // 视频时长写回，否则恢复后的视频卡片角标显示 0:00
+            if (isVideo && entry.durationMs > 0) {
+                put(MediaStore.Video.Media.DURATION, entry.durationMs)
+            }
             // 注意：Android 10+ 的 DATE_ADDED/DATE_MODIFIED 是系统只读字段，
             // insert 时写入会被强制覆盖成当前时间，写了也没用。
             // 真正的「保留原日期」在下面 insert 成功后用 RestoreDateStore 按 mediaId 记录，
             // 再由 MediaRepository 扫描时覆盖 dateAdded。
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val rel = if (entry.originalFolder.isBlank()) {
-                    "${Environment.DIRECTORY_PICTURES}/WatchGallery"
-                } else entry.originalFolder
+                val rel = when {
+                    entry.originalFolder.isNotBlank() -> entry.originalFolder
+                    // 视频原目录为空时放 Movies，图片放 Pictures
+                    isVideo -> "${Environment.DIRECTORY_MOVIES}/WatchGallery"
+                    else -> "${Environment.DIRECTORY_PICTURES}/WatchGallery"
+                }
                 put(MediaStore.Images.Media.RELATIVE_PATH, rel)
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
         }
-        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        } else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val collection = if (isVideo) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            else MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        } else {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        }
         val resolver = context.contentResolver
         val uri = resolver.insert(collection, values) ?: return null
         return try {
@@ -379,5 +401,7 @@ data class TrashEntry(
      */
     val softDeleted: Boolean = false,
     /** 软删除时记录的原图 content/file uri，恢复与彻底删除时据此定位原图 */
-    val originalUri: String = ""
+    val originalUri: String = "",
+    /** 视频时长（毫秒），图片为 0；恢复进 MediaStore 时写回，避免时长角标显示 0:00 */
+    val durationMs: Long = 0L
 )

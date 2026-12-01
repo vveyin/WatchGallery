@@ -669,6 +669,16 @@ private fun AppNavigation(
                             currentPhoto = photo
                             navigate(Screen.Viewer)
                         }
+                    },
+                    onOpenVideo = { video ->
+                        if (tapAllowed()) {
+                            // 与「回收站进看图」同一套底层关系：退出播放器回到回收站，
+                            // 期间设置菜单保持隐藏，避免闪一帧设置面板。
+                            suppressDrawerCover = true
+                            viewerUnder = Screen.Trash
+                            currentVideo = video
+                            navigate(Screen.Video)
+                        }
                     }
                 )
             }

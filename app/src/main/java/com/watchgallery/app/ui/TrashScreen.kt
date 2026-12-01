@@ -1,5 +1,6 @@
 package com.watchgallery.app.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,8 +10,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -21,6 +27,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.watchgallery.app.data.Photo
@@ -41,7 +49,11 @@ import kotlinx.coroutines.flow.emptyFlow
  *
  * 复用相册的 [ScalingPhotoList] 整套手势（长按多选 / 滑动框选 / 居中放大 / 浮现缓动），
  * 只是把选中状态放在本页局部；多选栏除了「删除」（彻底删除）还多一颗「恢复」按钮。
+ *
+ * 分屏规则与主界面一致：关闭「图片与视频共同展示」时图片、视频分两屏（底部半透明索引条
+ * 指示当前屏，左右滑动切换）；开启时合并成一条列表按删除时间倒序平铺（单屏、无索引条）。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TrashScreen(
     viewModel: GalleryViewModel,
@@ -49,10 +61,13 @@ fun TrashScreen(
     crownEvents: Flow<Float> = emptyFlow(),
     animateGifs: Boolean = true,
     onBack: () -> Unit = {},
-    /** 单击照片（或多选态点照片本体）打开大图；回传当前这张与整个回收站列表 */
-    onOpenPhoto: (photo: Photo, all: List<Photo>) -> Unit = { _, _ -> }
+    /** 单击照片（或多选态点照片本体）打开大图；回传当前这张与当前屏整个列表 */
+    onOpenPhoto: (photo: Photo, all: List<Photo>) -> Unit = { _, _ -> },
+    /** 单击视频：进播放器（回收站里的备份是本地文件，可直接播） */
+    onOpenVideo: (photo: Photo) -> Unit = {}
 ) {
     val photos by viewModel.trashPhotos.collectAsState()
+    val mixedMedia by viewModel.mixedMedia.collectAsState()
     val keepDays by viewModel.keepDays.collectAsState()
     val gridColumns by viewModel.gridColumns.collectAsState()
 
@@ -86,6 +101,17 @@ fun TrashScreen(
         if (targets.isEmpty()) return
         viewModel.deleteTrashForever(targets)
         exitSelection()
+    }
+
+    // ── 图片 / 视频分流 ──
+    // 合并展示时直接用 photos（本身按删除时间倒序），不再过滤，保证与主界面一致的时间顺序。
+    val imageTrash = remember(photos) { photos.filter { !it.isVideo } }
+    val videoTrash = remember(photos) { photos.filter { it.isVideo } }
+    val pageCount = if (mixedMedia) 1 else 2
+    val pagerState = rememberPagerState(pageCount = { pageCount })
+    // 开关把页数从 2 变成 1 时，当前页可能越界（停在不存在的第 2 屏），收敛回第一屏
+    LaunchedEffect(pageCount) {
+        if (pagerState.currentPage >= pageCount) pagerState.scrollToPage(0)
     }
 
     // 背景透明：模糊背景下层由抽屉的毛玻璃背板提供（关掉模糊时 ScreenLayer 垫纯黑）。
@@ -132,7 +158,7 @@ fun TrashScreen(
                 }
             }
 
-            // ── 照片网格 ──
+            // ── 照片 / 视频网格（分屏）──
             Box(Modifier.fillMaxSize().weight(1f)) {
                 if (photos.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -140,37 +166,98 @@ fun TrashScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 } else {
-                    ScalingPhotoList(
-                        items = photos,
-                        columns = gridColumns,
-                        crownEvents = crownEvents,
-                        animateGifs = animateGifs,
-                        showNames = false,
-                        hasMore = false,
-                        totalCount = photos.size,
-                        selectionMode = selectionMode,
-                        selectedUris = selected,
-                        centerScale = isRound,
-                        onLoadMore = {},
-                        // 单击打开大图看内容（不再进多选）
-                        onPhotoClick = { photo -> onOpenPhoto(photo, photos) },
-                        // 记录被点缩略图的位置与已解码 painter，供大图页做同款放大入场动画
-                        onRecordOrigin = { rect, painter ->
-                            viewModel.viewerOrigin = rect
-                            viewModel.viewerThumb = painter
-                        },
-                        // 多选态下点照片本体也打开大图
-                        onOpenPhoto = { uri ->
-                            photos.firstOrNull { p -> p.uri.toString() == uri }
-                                ?.let { onOpenPhoto(it, photos) }
-                        },
-                        onLongPress = { enterSelection(it) },
-                        onToggle = { toggle(it) },
-                        onSelectRange = { addRange(it) },
-                        onDeselectRange = { removeRange(it) },
-                        onCancelSelection = { exitSelection() },
-                        onDeleteSelected = { doDelete() }
-                    )
+                    // 每屏的完整内容：空页提示 / 复用相册网格（视频带首帧缩略图与时长角标）
+                    val pageContent: @Composable (Int) -> Unit = { idx ->
+                        val items = when {
+                            mixedMedia -> photos
+                            idx == 0 -> imageTrash
+                            else -> videoTrash
+                        }
+                        if (items.isEmpty()) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    if (idx == 1) "没有视频" else "没有图片",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            ScalingPhotoList(
+                                items = items,
+                                columns = gridColumns,
+                                onColumnsChanged = { viewModel.setGridColumns(it) },
+                                // 表冠只驱动当前显示的那页，避免两页同时滚动
+                                crownEvents = if (pagerState.currentPage == idx) crownEvents else emptyFlow(),
+                                animateGifs = animateGifs,
+                                showNames = false,
+                                hasMore = false,
+                                totalCount = items.size,
+                                selectionMode = selectionMode,
+                                selectedUris = selected,
+                                centerScale = isRound,
+                                onLoadMore = {},
+                                // 单击：视频进播放器，图片进大图
+                                onPhotoClick = { photo ->
+                                    if (photo.isVideo) onOpenVideo(photo) else onOpenPhoto(photo, items)
+                                },
+                                // 记录被点缩略图的位置与已解码 painter，供大图页做同款放大入场动画
+                                onRecordOrigin = { rect, painter ->
+                                    viewModel.viewerOrigin = rect
+                                    viewModel.viewerThumb = painter
+                                },
+                                // 多选态下点照片本体也打开（同一个分流）
+                                onOpenPhoto = { uri ->
+                                    items.firstOrNull { p -> p.uri.toString() == uri }?.let { p ->
+                                        if (p.isVideo) onOpenVideo(p) else onOpenPhoto(p, items)
+                                    }
+                                },
+                                onLongPress = { enterSelection(it) },
+                                onToggle = { toggle(it) },
+                                onSelectRange = { addRange(it) },
+                                onDeselectRange = { removeRange(it) },
+                                onCancelSelection = { exitSelection() },
+                                onDeleteSelected = { doDelete() },
+                                videoThumb = { p, px -> viewModel.videoThumbnail(p, px) }
+                            )
+                        }
+                    }
+
+                    if (mixedMedia) {
+                        Box(Modifier.fillMaxSize()) { pageContent(0) }
+                    } else {
+                        HorizontalPager(
+                            state = pagerState,
+                            modifier = Modifier.fillMaxSize(),
+                            // 多选时禁用翻页，横向手势留给框选
+                            userScrollEnabled = !selectionMode
+                        ) { idx ->
+                            Box(Modifier.fillMaxSize()) { pageContent(idx) }
+                        }
+                    }
+                }
+
+                // ── 分屏索引条：半透明，当前屏更长更亮；合并展示 / 多选时隐藏 ──
+                if (!mixedMedia && !selectionMode && photos.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        repeat(2) { i ->
+                            val active = i == pagerState.currentPage
+                            Box(
+                                Modifier
+                                    .width(if (active) 20.dp else 8.dp)
+                                    .height(3.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        Color.White.copy(alpha = if (active) 0.85f else 0.4f)
+                                    )
+                            )
+                        }
+                    }
                 }
 
                 // ── 多选栏：删除 + 恢复（仅图标）+ 取消 ──

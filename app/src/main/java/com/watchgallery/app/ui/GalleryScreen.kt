@@ -398,21 +398,25 @@ fun GalleryScreen(
                             showNames = showPhotoNames,
                             hasMore = false,
                             totalCount = videoPhotos.size,
-                            selectionMode = false,
-                            selectedUris = emptySet(),
+                            // 视频同样支持长按多选 / 滑动框选（选中集合与图片页共用同一套状态）
+                            selectionMode = selectionMode,
+                            selectedUris = selectedUris,
                             centerScale = isRound,
                             onLoadMore = {},
                             onPhotoClick = onVideoClick,
-                            onRecordOrigin = { _, _ -> },
+                            onRecordOrigin = { rect, painter ->
+                                viewModel.viewerOrigin = rect
+                                viewModel.viewerThumb = painter
+                            },
                             onOpenPhoto = { uri ->
                                 videoPhotos.firstOrNull { it.uri.toString() == uri }?.let(onVideoClick)
                             },
-                            onLongPress = {},
-                            onToggle = {},
-                            onSelectRange = {},
-                            onDeselectRange = {},
-                            onCancelSelection = {},
-                            onDeleteSelected = {},
+                            onLongPress = { viewModel.enterSelectionMode(it) },
+                            onToggle = { viewModel.toggleSelected(it) },
+                            onSelectRange = { viewModel.addSelected(it) },
+                            onDeselectRange = { viewModel.removeSelected(it) },
+                            onCancelSelection = { viewModel.exitSelectionMode() },
+                            onDeleteSelected = { viewModel.deleteSelected() },
                             sortMode = PhotoSortMode.NONE,
                             videoThumb = { p, px -> viewModel.videoThumbnail(p, px) }
                         )
@@ -423,8 +427,9 @@ fun GalleryScreen(
                     // 共同展示：单屏合并列表（imagePage 里已是合并后的 photos）
                     Box(Modifier.fillMaxSize()) { imagePage() }
                 } else {
-                    // 分屏：横向滑动切换图片 / 视频，纵向滚动与表冠交给各页列表
-                    HorizontalPager(state = pagerState) { page ->
+                    // 分屏：横向滑动切换图片 / 视频，纵向滚动与表冠交给各页列表。
+                    // 多选时禁用翻页，避免横向框选手势被 pager 抢走。
+                    HorizontalPager(state = pagerState, userScrollEnabled = !selectionMode) { page ->
                         Box(Modifier.fillMaxSize()) {
                             if (page == 0) imagePage() else videoPage()
                         }
