@@ -269,6 +269,8 @@ private fun AppNavigation(
     // 设置不再是栈中一页，而是常驻抽屉（SettingsDrawer），盖在主界面之上，用垂直手势升降。
     val backStack = remember { mutableStateListOf<Screen>(Screen.Gallery) }
     var currentPhoto by remember { mutableStateOf<Photo?>(null) }
+    // 当前要播放的视频，进 Video 页时设置
+    var currentVideo by remember { mutableStateOf<Photo?>(null) }
     // 大图页的临时图源：从回收站打开时指向回收站列表，普通相册为 null（用主列表）
     var viewerPhotos by remember { mutableStateOf<List<Photo>?>(null) }
     // 查看器/编辑器的「来源层」：右划退出时底层要露出的那一页。
@@ -299,6 +301,8 @@ private fun AppNavigation(
     val showZoomButtons by viewModel.showZoomButtons.collectAsState()
     val blurBackdrop by viewModel.blurBackdrop.collectAsState()
     val animateGifs by viewModel.animateGifs.collectAsState()
+    val mixedMedia by viewModel.mixedMedia.collectAsState()
+    val currentPage by viewModel.currentPage.collectAsState()
     // 打开大图时点击的那张缩略图位置 + 已解码的缩略图本身，供大图页做「从缩略图展开」的入场动画
     var viewerOrigin by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var viewerThumb by remember {
@@ -517,7 +521,7 @@ private fun AppNavigation(
         // 大图页、编辑页都透明：它们自己带黑底并随入场动画淡入，
         // 这样从大图进编辑页能看到图片「浮起来」而不是先黑一下。
         val bg = when {
-            screen is Screen.Viewer || screen is Screen.Editor -> Color.Transparent
+            screen is Screen.Viewer || screen is Screen.Editor || screen is Screen.Video -> Color.Transparent
             // 回收站始终不渲染背景：直接复用设置抽屉那层铺满全屏的独立背板——
             // 开模糊是「图片列表的毛玻璃」，关模糊是纯色底。这块背板画在抽屉层、
             // 不随面板退开动画淡出，所以进出回收站全程背景恒定，不会闪出相册图片列表。
@@ -533,16 +537,28 @@ private fun AppNavigation(
                     animateGifs = animateGifs,
                     onPhotoClick = { photo ->
                         if (tapAllowed()) {
-                            // 固化打开瞬间的列表快照，而不是让大图页跟着实时 StateFlow 变。
-                            // 从最近删除恢复后 refresh() 是异步 scan：若大图页用实时列表，
-                            // 打开后列表一重排 index 就会错位（点这张却显示旁边那张、重进才好）。
-                            // 用快照后，大图页翻页/定位全程稳定，退出再进才重新取最新列表。
-                            viewerPhotos = photos
-                            viewerUnder = Screen.Gallery
-                            viewerOrigin = viewModel.viewerOrigin
-                            viewerThumb = viewModel.viewerThumb
-                            currentPhoto = photo
-                            navigate(Screen.Viewer)
+                            // 共同展示时合并列表里可能点到视频，交给播放器而非大图页
+                            if (photo.isVideo) {
+                                currentVideo = photo
+                                navigate(Screen.Video)
+                            } else {
+                                // 固化打开瞬间的列表快照，而不是让大图页跟着实时 StateFlow 变。
+                                // 从最近删除恢复后 refresh() 是异步 scan：若大图页用实时列表，
+                                // 打开后列表一重排 index 就会错位（点这张却显示旁边那张、重进才好）。
+                                // 用快照后，大图页翻页/定位全程稳定，退出再进才重新取最新列表。
+                                viewerPhotos = photos
+                                viewerUnder = Screen.Gallery
+                                viewerOrigin = viewModel.viewerOrigin
+                                viewerThumb = viewModel.viewerThumb
+                                currentPhoto = photo
+                                navigate(Screen.Viewer)
+                            }
+                        }
+                    },
+                    onVideoClick = { video ->
+                        if (tapAllowed()) {
+                            currentVideo = video
+                            navigate(Screen.Video)
                         }
                     },
                     onOpenSettings = { if (tapAllowed()) openSettings() },
@@ -617,6 +633,13 @@ private fun AppNavigation(
                         blurEnabled = blurBackdrop,
                         crownEvents = layerCrown,
                         showZoomButtons = showZoomButtons,
+                        onBack = { if (interactive) goBack() }
+                    )
+                }
+                is Screen.Video -> currentVideo?.let { video ->
+                    VideoPlayerScreen(
+                        video = video,
+                        isRound = isRound,
                         onBack = { if (interactive) goBack() }
                     )
                 }
@@ -718,6 +741,8 @@ private fun AppNavigation(
             enabled = !settingsOpen && current is Screen.Gallery && !selectionMode,
             blurEnabled = blurBackdrop,
             coverProgress = drawerCover,
+            pageCount = if (mixedMedia) 1 else 2,
+            currentPage = currentPage,
             onOpened = { settingsOpen = true },
             onClosed = { settingsOpen = false }
         ) {
@@ -824,6 +849,7 @@ private fun applyGestureExclusion(view: android.view.View, on: Boolean, w: Int, 
 private sealed class Screen {
     data object Gallery : Screen()
     data object Viewer : Screen()
+    data object Video : Screen()
     data object Editor : Screen()
     data object Update : Screen()
     data object Trash : Screen()

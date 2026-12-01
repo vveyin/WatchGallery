@@ -161,6 +161,32 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     /** 某个文件夹是否是应用内创建的（可删除） */
     fun isCreatedFolder(path: String): Boolean = path in _createdFolders.value
 
+    /**
+     * 图片与视频共同展示开关（默认关）。
+     * 关：图片、视频分两屏显示，底部索引条切换；
+     * 开：图片视频合并成一条列表，按时间顺序平铺（单屏，无索引条）。
+     */
+    private val _mixedMedia = MutableStateFlow(prefs.getBoolean("mixed_media", false))
+    val mixedMedia: StateFlow<Boolean> = _mixedMedia
+
+    fun setMixedMedia(on: Boolean) {
+        if (_mixedMedia.value == on) return
+        _mixedMedia.value = on
+        prefs.edit().putBoolean("mixed_media", on).apply()
+        // 切换后列表内容变了，重置分页与当前屏，避免停在一个越界的位置
+        _visibleCount.value = pageSize
+        if (on) _currentPage.value = 0   // 合并成单屏后回到图片页
+    }
+
+    /** 主界面当前屏：0 = 图片，1 = 视频（共同展示开启时恒为 0、只有一屏） */
+    private val _currentPage = MutableStateFlow(0)
+    val currentPage: StateFlow<Int> = _currentPage
+
+    fun setCurrentPage(page: Int) {
+        val p = page.coerceIn(0, 1)
+        if (_currentPage.value != p) _currentPage.value = p
+    }
+
     /** 隐藏过滤后的全部照片：两种浏览方式、大图翻页、文件夹树都基于它
      *  （软删除的照片原图仍在扫描结果里，这里按 uri 一并隐藏） */
     private val visiblePhotos: StateFlow<List<Photo>> =
@@ -171,19 +197,37 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             out
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    /** 列表可见的照片（分页切片，平铺模式用） */
+    /**
+     * 主屏列表（分页切片）。
+     * mixedMedia 关：只有图片；开：图片 + 视频按时间顺序合并。
+     * 这样现有的平铺 / 文件夹 / 大图翻页逻辑都无需区分媒体类型。
+     */
     val photos: StateFlow<List<Photo>> =
-        combine(visiblePhotos, _visibleCount) { list, count ->
-            if (list.size <= count) list else list.take(count)
+        combine(visiblePhotos, _visibleCount, _mixedMedia) { list, count, mixed ->
+            val source = if (mixed) list else list.filter { !it.isVideo }
+            if (source.size <= count) source else source.take(count)
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    /** 照片总数（已过滤隐藏文件夹） */
+    /** 视频屏列表（只有视频，全量；视频通常远少于图片，无需分页） */
+    val videoPhotos: StateFlow<List<Photo>> =
+        visiblePhotos.map { list -> list.filter { it.isVideo } }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** 主屏照片总数（图片，或共同展示时的图片+视频） */
     val totalCountFlow: StateFlow<Int> =
-        visiblePhotos.map { it.size }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+        combine(visiblePhotos, _mixedMedia) { list, mixed ->
+            if (mixed) list.size else list.count { !it.isVideo }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
+    /** 主屏媒体池：共同展示关闭时只有图片，开启时图片+视频（文件夹视图也用它） */
+    private val gallerySource: StateFlow<List<Photo>> =
+        combine(visiblePhotos, _mixedMedia) { list, mixed ->
+            if (mixed) list else list.filter { !it.isVideo }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /** 文件夹视图：含「直接有图片」的文件夹 + 应用内创建的空文件夹（已过滤隐藏） */
     val folders: StateFlow<List<FolderEntry>> =
-        combine(visiblePhotos, _createdFolders) { list, created ->
+        combine(gallerySource, _createdFolders) { list, created ->
             val base = buildFolders(list)
             val photoPaths = base.map { it.path }.toSet()
             // 应用创建的空文件夹按路径补条目；有照片时以照片派生条目为准（带封面/张数）
@@ -218,16 +262,17 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         _openFolder.value = null
     }
 
-    /** 当前打开的文件夹里的照片（直接属于该目录，不含子目录） */
+    /** 当前打开的文件夹里的媒体（直接属于该目录，不含子目录） */
     val folderPhotos: StateFlow<List<Photo>> =
-        combine(visiblePhotos, _openFolder) { list, path ->
+        combine(gallerySource, _openFolder) { list, path ->
             if (path == null) emptyList() else list.filter { it.folderPath == path }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    /** 大图翻页用的列表：在文件夹里就翻该文件夹，否则翻全部 */
+    /** 大图翻页用的列表：只含图片（视频走播放器，不进大图）；在文件夹里就翻该文件夹 */
     val viewerPhotos: StateFlow<List<Photo>> =
         combine(visiblePhotos, _openFolder) { list, path ->
-            if (path == null) list else list.filter { it.folderPath == path }
+            val images = list.filter { !it.isVideo }
+            if (path == null) images else images.filter { it.folderPath == path }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _albums = MutableStateFlow<List<Album>>(emptyList())
@@ -801,6 +846,9 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         if (current >= total) return
         _visibleCount.value = (current + pageSize).coerceAtMost(total)
     }
+
+    /** 取视频缩略图（IO 解码；GalleryScreen 在 Dispatchers.IO 里调用） */
+    fun videoThumbnail(photo: Photo, sizePx: Int): android.graphics.Bitmap? = repo.videoThumbnail(photo, sizePx)
 
     /** 从系统文件选择器导入照片（复制进应用私有目录，之后一定读得到） */
     fun importPhotos(uris: List<Uri>) {

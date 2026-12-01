@@ -229,11 +229,15 @@ object ImageEditor {
             // 框内部透明：只烘焙文字，不再铺白/淡灰底色（与编辑页预览一致，所见即所得）。
             // bgColor 现在只表示编辑时的框线/圆点颜色，不进入成品。
             // rotation：以框中心为轴旋转绘制（与预览 graphicsLayer.rotationZ 同一套锚点）。
+            // 旋转中心必须与编辑页 estimateBoxHeight 用**同一套**行数估算，否则预览看到的
+            // 轴心和保存烘焙的轴心会因折行数不同而错位 —— 这正是「旋转后保存文字跳位」的根因。
             val rotated = t.rotation % 360f
             if (rotated != 0f) {
                 val boxW = t.widthPx ?: 0f
                 val cx = t.x + boxW / 2f
-                val cy = t.y + lines.size * lineH / 2f
+                val cpl = (boxW / (t.sizePx * 0.62f)).toInt().coerceAtLeast(1)
+                val estLines = t.text.split('\n').sumOf { seg -> seg.length / cpl + 1 }.coerceAtLeast(1)
+                val cy = t.y + estLines * lineH / 2f
                 canvas.save()
                 canvas.rotate(rotated, cx, cy)
             }

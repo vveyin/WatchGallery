@@ -26,6 +26,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -52,6 +54,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
@@ -59,6 +62,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -89,9 +93,11 @@ import com.watchgallery.app.data.Photo
 import com.watchgallery.app.theme.AppColors
 import com.watchgallery.app.util.CrashLogger
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -112,6 +118,16 @@ private const val SELECT_DIRECTION_SLOP = 20f
 /** 分页预加载提前量：还剩这么多排就加载下一批 */
 private const val PRELOAD_ROWS = 5
 
+/** 视频时长显示：m:ss 或 h:mm:ss */
+private fun formatDuration(ms: Long): String {
+    if (ms <= 0) return "0:00"
+    val total = ms / 1000
+    val s = total % 60
+    val m = (total / 60) % 60
+    val h = total / 3600
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
+
 private fun mediaPermission(): String =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
         Manifest.permission.READ_MEDIA_IMAGES
@@ -125,6 +141,7 @@ private fun hasMediaPermission(context: android.content.Context): Boolean =
  * 相册主界面 —— 正方形网格列表（列数可配置，默认两列）。
  * 全屏铺满，靠「中间行大、上下行淡出」的缩放自然避开表盘弧边。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun GalleryScreen(
     viewModel: GalleryViewModel,
@@ -132,6 +149,7 @@ fun GalleryScreen(
     crownEvents: Flow<Float> = emptyFlow(),
     animateGifs: Boolean = true,
     onPhotoClick: (Photo) -> Unit,
+    onVideoClick: (Photo) -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onCheckUpdate: () -> Unit = {}
 ) {
@@ -150,6 +168,23 @@ fun GalleryScreen(
     val folders by viewModel.folders.collectAsState()
     val openFolder by viewModel.openFolder.collectAsState()
     val folderPhotos by viewModel.folderPhotos.collectAsState()
+    val mixedMedia by viewModel.mixedMedia.collectAsState()
+    val videoPhotos by viewModel.videoPhotos.collectAsState()
+    val vmPage by viewModel.currentPage.collectAsState()
+
+    // 两屏：0 = 图片，1 = 视频。共同展示开启时只有一屏（页面数=1，pager 退化为单页）。
+    val pageCount = if (mixedMedia) 1 else 2
+    val pagerState = rememberPagerState(pageCount = { pageCount })
+    // 索引条与 pager 双向同步：pager 滑动 → 写回 ViewModel（供底部索引条读），
+    // ViewModel 被外部改（如开关切换）→ 让 pager 跟到对应页。
+    LaunchedEffect(pagerState.currentPage) {
+        viewModel.setCurrentPage(pagerState.currentPage)
+    }
+    LaunchedEffect(vmPage) {
+        if (pagerState.currentPage != vmPage && vmPage < pageCount) {
+            pagerState.animateScrollToPage(vmPage)
+        }
+    }
 
     // 文件夹列表的滚动状态提升到父级：进入子文件夹、右滑返回时复用同一个实例，
     // 退出子文件夹后列表仍停在原来的位置（否则新建的 LazyListState 从顶部开始）。
@@ -229,11 +264,11 @@ fun GalleryScreen(
                 onRequest = { permissionLauncher.launch(mediaPermission()) },
                 onOpenSettings = { openAppSettings(context) }
             )
-            photos.isEmpty() && isLoading -> CircularProgressIndicator(
+            photos.isEmpty() && videoPhotos.isEmpty() && isLoading -> CircularProgressIndicator(
                 modifier = Modifier.align(Alignment.Center).size(30.dp),
                 color = MaterialTheme.colorScheme.primary, strokeWidth = 2.dp
             )
-            photos.isEmpty() -> EmptyOverlay(
+            photos.isEmpty() && videoPhotos.isEmpty() -> EmptyOverlay(
                 summary = report.summary,
                 scanCount = "${report.imagesRows}/${report.dirHits}/${report.importedCount}",
                 hint = hint,
@@ -241,103 +276,160 @@ fun GalleryScreen(
                 onImport = { launchImport() },
                 onOpenSettings = onOpenSettings
             )
-            else -> when {
-                // ── 文件夹视图：进了某个文件夹 ──
-                viewMode == GalleryViewMode.FOLDER && openFolder != null -> SwipeBackContainer(
-                    onBack = { viewModel.closeFolder() },
-                    backContent = {
-                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-                            FolderList(
-                                folders = folders,
-                                createdFolders = createdFolders,
-                                crownEvents = emptyFlow(),
-                                isRound = isRound,
-                                listState = folderListState,
-                                onOpen = { viewModel.openFolder(it.path) },
-                                onCreateFolder = { showCreateFolder = true },
-                                onRequestDelete = { pendingDeleteFolder = it }
-                            )
-                        }
-                    },
-                    content = {
-                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-                            if (folderPhotos.isEmpty()) {
-                                FolderHint("这个文件夹里已经没有照片了")
-                            } else {
-                                ScalingPhotoList(
-                                    items = folderPhotos,
-                                    columns = gridColumns,
-                                    onColumnsChanged = { viewModel.setGridColumns(it) },
-                                    crownEvents = crownEvents,
-                                    animateGifs = animateGifs,
-                                    showNames = showPhotoNames,
-                                    hasMore = false,
-                                    totalCount = folderPhotos.size,
-                                    selectionMode = selectionMode,
-                                    selectedUris = selectedUris,
-                                    centerScale = isRound,
-                                    onLoadMore = {},
-                                    onPhotoClick = onPhotoClick,
-                                    onRecordOrigin = { rect, painter ->
-                                        viewModel.viewerOrigin = rect
-                                        viewModel.viewerThumb = painter
-                                    },
-                                    onOpenPhoto = { uri ->
-                                        folderPhotos.firstOrNull { it.uri.toString() == uri }?.let(onPhotoClick)
-                                    },
-                                    onLongPress = { viewModel.enterSelectionMode(it) },
-                                    onToggle = { viewModel.toggleSelected(it) },
-                                    onSelectRange = { viewModel.addSelected(it) },
-                                    onDeselectRange = { viewModel.removeSelected(it) },
-                                    onCancelSelection = { viewModel.exitSelectionMode() },
-                                    onDeleteSelected = { viewModel.deleteSelected() },
-                                    sortMode = sortMode
-                                )
+            else -> {
+                // ── 图片页（原主界面内容）：文件夹视图 / 平铺列表 ──
+                val imagePage: @Composable () -> Unit = {
+                    when {
+                        viewMode == GalleryViewMode.FOLDER && openFolder != null -> SwipeBackContainer(
+                            onBack = { viewModel.closeFolder() },
+                            backContent = {
+                                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                                    FolderList(
+                                        folders = folders,
+                                        createdFolders = createdFolders,
+                                        crownEvents = emptyFlow(),
+                                        isRound = isRound,
+                                        listState = folderListState,
+                                        onOpen = { viewModel.openFolder(it.path) },
+                                        onCreateFolder = { showCreateFolder = true },
+                                        onRequestDelete = { pendingDeleteFolder = it }
+                                    )
+                                }
+                            },
+                            content = {
+                                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                                    if (folderPhotos.isEmpty()) {
+                                        FolderHint("这个文件夹里已经没有照片了")
+                                    } else {
+                                        ScalingPhotoList(
+                                            items = folderPhotos,
+                                            columns = gridColumns,
+                                            onColumnsChanged = { viewModel.setGridColumns(it) },
+                                            // 表冠只驱动当前显示的那页
+                                            crownEvents = if (pagerState.currentPage == 0) crownEvents else emptyFlow(),
+                                            animateGifs = animateGifs,
+                                            showNames = showPhotoNames,
+                                            hasMore = false,
+                                            totalCount = folderPhotos.size,
+                                            selectionMode = selectionMode,
+                                            selectedUris = selectedUris,
+                                            centerScale = isRound,
+                                            onLoadMore = {},
+                                            onPhotoClick = onPhotoClick,
+                                            onRecordOrigin = { rect, painter ->
+                                                viewModel.viewerOrigin = rect
+                                                viewModel.viewerThumb = painter
+                                            },
+                                            onOpenPhoto = { uri ->
+                                                folderPhotos.firstOrNull { it.uri.toString() == uri }?.let(onPhotoClick)
+                                            },
+                                            onLongPress = { viewModel.enterSelectionMode(it) },
+                                            onToggle = { viewModel.toggleSelected(it) },
+                                            onSelectRange = { viewModel.addSelected(it) },
+                                            onDeselectRange = { viewModel.removeSelected(it) },
+                                            onCancelSelection = { viewModel.exitSelectionMode() },
+                                            onDeleteSelected = { viewModel.deleteSelected() },
+                                            sortMode = sortMode,
+                                            videoThumb = { p, px -> viewModel.videoThumbnail(p, px) }
+                                        )
+                                    }
+                                }
                             }
+                        )
+                        viewMode == GalleryViewMode.FOLDER -> FolderList(
+                            folders = folders,
+                            createdFolders = createdFolders,
+                            crownEvents = if (pagerState.currentPage == 0) crownEvents else emptyFlow(),
+                            isRound = isRound,
+                            listState = folderListState,
+                            onOpen = { viewModel.openFolder(it.path) },
+                            onCreateFolder = { showCreateFolder = true },
+                            onRequestDelete = { pendingDeleteFolder = it }
+                        )
+                        else -> ScalingPhotoList(
+                            items = photos,
+                            columns = gridColumns,
+                            onColumnsChanged = { viewModel.setGridColumns(it) },
+                            crownEvents = if (pagerState.currentPage == 0) crownEvents else emptyFlow(),
+                            animateGifs = animateGifs,
+                            showNames = showPhotoNames,
+                            hasMore = visibleCount < totalCount,
+                            totalCount = totalCount,
+                            selectionMode = selectionMode,
+                            selectedUris = selectedUris,
+                            centerScale = isRound,
+                            onLoadMore = { viewModel.loadMore() },
+                            onPhotoClick = { photo ->
+                                if (photo.isVideo) onVideoClick(photo) else onPhotoClick(photo)
+                            },
+                            onRecordOrigin = { rect, painter ->
+                                viewModel.viewerOrigin = rect
+                                viewModel.viewerThumb = painter
+                            },
+                            onOpenPhoto = { uri ->
+                                photos.firstOrNull { it.uri.toString() == uri }?.let(onPhotoClick)
+                            },
+                            onLongPress = { viewModel.enterSelectionMode(it) },
+                            onToggle = { viewModel.toggleSelected(it) },
+                            onSelectRange = { viewModel.addSelected(it) },
+                            onDeselectRange = { viewModel.removeSelected(it) },
+                            onCancelSelection = { viewModel.exitSelectionMode() },
+                            onDeleteSelected = { viewModel.deleteSelected() },
+                            sortMode = sortMode,
+                            videoThumb = { p, px -> viewModel.videoThumbnail(p, px) }
+                        )
+                    }
+                }
+
+                // ── 视频页（第二屏）：复用同一套缩放网格，点击进播放器 ──
+                val videoPage: @Composable () -> Unit = {
+                    if (videoPhotos.isEmpty()) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("没有视频", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium)
+                        }
+                    } else {
+                        ScalingPhotoList(
+                            items = videoPhotos,
+                            columns = gridColumns,
+                            onColumnsChanged = { viewModel.setGridColumns(it) },
+                            crownEvents = if (pagerState.currentPage == 1) crownEvents else emptyFlow(),
+                            animateGifs = animateGifs,
+                            showNames = showPhotoNames,
+                            hasMore = false,
+                            totalCount = videoPhotos.size,
+                            selectionMode = false,
+                            selectedUris = emptySet(),
+                            centerScale = isRound,
+                            onLoadMore = {},
+                            onPhotoClick = onVideoClick,
+                            onRecordOrigin = { _, _ -> },
+                            onOpenPhoto = { uri ->
+                                videoPhotos.firstOrNull { it.uri.toString() == uri }?.let(onVideoClick)
+                            },
+                            onLongPress = {},
+                            onToggle = {},
+                            onSelectRange = {},
+                            onDeselectRange = {},
+                            onCancelSelection = {},
+                            onDeleteSelected = {},
+                            sortMode = PhotoSortMode.NONE,
+                            videoThumb = { p, px -> viewModel.videoThumbnail(p, px) }
+                        )
+                    }
+                }
+
+                if (mixedMedia) {
+                    // 共同展示：单屏合并列表（imagePage 里已是合并后的 photos）
+                    Box(Modifier.fillMaxSize()) { imagePage() }
+                } else {
+                    // 分屏：横向滑动切换图片 / 视频，纵向滚动与表冠交给各页列表
+                    HorizontalPager(state = pagerState) { page ->
+                        Box(Modifier.fillMaxSize()) {
+                            if (page == 0) imagePage() else videoPage()
                         }
                     }
-                )
-                // ── 文件夹视图：文件夹列表 ──
-                viewMode == GalleryViewMode.FOLDER -> FolderList(
-                    folders = folders,
-                    createdFolders = createdFolders,
-                    crownEvents = crownEvents,
-                    isRound = isRound,
-                    listState = folderListState,
-                    onOpen = { viewModel.openFolder(it.path) },
-                    onCreateFolder = { showCreateFolder = true },
-                    onRequestDelete = { pendingDeleteFolder = it }
-                )
-                // ── 平铺列表 ──
-                else -> ScalingPhotoList(
-                    items = photos,
-                    columns = gridColumns,
-                    onColumnsChanged = { viewModel.setGridColumns(it) },
-                    crownEvents = crownEvents,
-                    animateGifs = animateGifs,
-                    showNames = showPhotoNames,
-                    hasMore = visibleCount < totalCount,
-                    totalCount = totalCount,
-                    selectionMode = selectionMode,
-                    selectedUris = selectedUris,
-                    centerScale = isRound,
-                    onLoadMore = { viewModel.loadMore() },
-                    onPhotoClick = onPhotoClick,
-                    onRecordOrigin = { rect, painter ->
-                        viewModel.viewerOrigin = rect
-                        viewModel.viewerThumb = painter
-                    },
-                    onOpenPhoto = { uri ->
-                        photos.firstOrNull { it.uri.toString() == uri }?.let(onPhotoClick)
-                    },
-                    onLongPress = { viewModel.enterSelectionMode(it) },
-                    onToggle = { viewModel.toggleSelected(it) },
-                    onSelectRange = { viewModel.addSelected(it) },
-                    onDeselectRange = { viewModel.removeSelected(it) },
-                    onCancelSelection = { viewModel.exitSelectionMode() },
-                    onDeleteSelected = { viewModel.deleteSelected() },
-                    sortMode = sortMode
-                )
+                }
             }
         }
 
@@ -717,7 +809,9 @@ internal fun ScalingPhotoList(
     onCancelSelection: () -> Unit,
     onDeleteSelected: () -> Unit,
     /** 排序 / 分组方式：非 NONE 时在每组照片前插入跨整行的日期标题 */
-    sortMode: PhotoSortMode = PhotoSortMode.NONE
+    sortMode: PhotoSortMode = PhotoSortMode.NONE,
+    /** 视频缩略图取帧器；仅 when item.isVideo 时调用。返回 null 时显示占位色块 */
+    videoThumb: ((Photo, Int) -> android.graphics.Bitmap?)? = null
 ) {
     val gridState = rememberLazyGridState()
     val density = LocalDensity.current
@@ -927,6 +1021,14 @@ internal fun ScalingPhotoList(
                 // 关闭动图时强制走 BitmapFactoryDecoder —— 它只解第一帧，
                 // 于是列表里是静态封面，点开看大图仍然是动的。
                 val cellPx = (screenWidthPx / displayColumns.floatValue).toInt().coerceAtLeast(96)
+                // 视频：Coil 解不了视频 Uri，单独在 IO 线程取首帧做缩略图；图片仍走 Coil。
+                val videoFrame by produceState<android.graphics.Bitmap?>(
+                    initialValue = null, photo.uri, cellPx, videoThumb
+                ) {
+                    if (photo.isVideo && videoThumb != null) {
+                        value = withContext(Dispatchers.IO) { videoThumb(photo, cellPx) }
+                    }
+                }
                 val thumbModel = remember(photo.uri, animateGifs, cellPx) {
                     val b = coil.request.ImageRequest.Builder(context)
                         .data(photo.uri)
@@ -934,7 +1036,10 @@ internal fun ScalingPhotoList(
                     if (!animateGifs) b.decoderFactory(coil.decode.BitmapFactoryDecoder.Factory())
                     b.build()
                 }
-                val thumbPainter = rememberAsyncImagePainter(thumbModel)
+                val coilPainter = rememberAsyncImagePainter(thumbModel)
+                val thumbPainter = if (photo.isVideo && videoFrame != null) {
+                    remember(videoFrame) { BitmapPainter(videoFrame!!.asImageBitmap()) }
+                } else coilPainter
                 SideEffect { painterByUri[photo.uri.toString()] = thumbPainter }
                 DisposableEffect(photo.uri) {
                     onDispose { painterByUri.remove(photo.uri.toString()) }
@@ -1207,6 +1312,24 @@ private fun PhotoCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+            // 视频角标：右上角播放三角 + 时长，和普通照片一眼区分
+            if (photo.isVideo) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color.Black.copy(alpha = 0.6f))
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "▶ ${formatDuration(photo.durationMs)}",
+                        color = Color.White,
+                        fontSize = 9.sp,
+                        maxLines = 1
+                    )
+                }
+            }
             // 文件名条：设置里关闭「显示图片名」后整条不渲染，照片占满整个卡片
             if (showName) {
                 Box(

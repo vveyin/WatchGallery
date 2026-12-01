@@ -311,6 +311,7 @@ private fun SettingsMain(
     val blurBackdrop by viewModel.blurBackdrop.collectAsState()
     val restoreKeepDate by viewModel.restoreKeepOriginalDate.collectAsState()
     val animateGifs by viewModel.animateGifs.collectAsState()
+    val mixedMedia by viewModel.mixedMedia.collectAsState()
     val blockGestures by viewModel.blockGestures.collectAsState()
     val useSystemBack by viewModel.useSystemBack.collectAsState()
     val screenShape by viewModel.screenShape.collectAsState()
@@ -480,6 +481,16 @@ private fun SettingsMain(
                 else "关 · 列表只显示首帧，点开仍是动图",
                 onClick = { viewModel.setAnimateGifs(!animateGifs) },
                 itemKey = "row_gif"
+            )
+        }
+        item(key = "row_mixed") {
+            SettingButton(
+                icon = Icons.Filled.Movie,
+                title = "图片与视频共同展示",
+                subtitle = if (mixedMedia) "开 · 图片和视频合并为一个列表，按时间排序"
+                else "关 · 图片第一屏、视频第二屏，底部索引条切换",
+                onClick = { viewModel.setMixedMedia(!mixedMedia) },
+                itemKey = "row_mixed"
             )
         }
         item(key = "row_blur") {

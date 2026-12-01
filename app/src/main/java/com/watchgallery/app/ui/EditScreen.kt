@@ -207,6 +207,9 @@ fun EditScreen(
     /** 双击手势记录：上一次轻点的时间与框 id（用于区分单击选中 / 双击进输入） */
     var lastTapTime by remember { mutableStateOf(0L) }
     var lastTapBoxId by remember { mutableIntStateOf(-1) }
+    /** 居中磁吸辅助线：当前框是否贴住图片的竖直中线 / 水平中线（画绿色细线提醒） */
+    var snapCenterX by remember { mutableStateOf(false) }
+    var snapCenterY by remember { mutableStateOf(false) }
 
     // 文本框输入抽屉：进入输入时弹起，确定/取消/拉下时收起
     val textDrawer = rememberDrawerState(false)
@@ -664,12 +667,11 @@ fun EditScreen(
                 )
 
                 // ── 文本框层：跟图片同一套变换，但组合在**手势层之上**，否则点不中 ──
-                // 这一层整体没有 pointerInput，空白处的事件会穿透到下面的手势层。
-                // 不裁剪：文字很多时文本框会被撑得高于图片，允许它超出图片边界显示和操作，
-                // 否则超出图片的那截文字会被裁掉、永远看不全。
+                // 结构（关键）：外层 Box 的尺寸严格等于「文字框本体」，旋转轴 = 本体中心，
+                // 与保存时 ImageEditor.drawTexts 的 canvas.rotate 中心完全一致 —— 创建时松手点
+                // 就是框中心，编辑后保存也不会跳位。旋转键/移动键是挂在框外的「附件」，
+                // 放在 matchParentSize 叠加层里，不参与外层测量、不影响旋转轴。
                 Box(Modifier.fillMaxSize()) {
-                    // 图片框保留固定 size 作为定位参照：文本框的 offset 以它的左上角为原点。
-                    // 固定 size 不会裁剪子项，文本框 wrapContent 高度由文字撑开，可超出本框。
                     Box(
                         Modifier
                             .align(Alignment.Center)
@@ -683,46 +685,62 @@ fun EditScreen(
                                 translationY = pan.y
                             }
                     ) {
+                        // ── 居中磁吸辅助线：图片正中的横 / 竖绿线，跟图片一起缩放平移 ──
+                        if (snapCenterX || snapCenterY) {
+                            Canvas(Modifier.fillMaxSize()) {
+                                val green = Color(0xFF35D07F)
+                                val lw = 1.dp.toPx()
+                                if (snapCenterX) {
+                                    drawLine(green, Offset(size.width / 2f, 0f), Offset(size.width / 2f, size.height), lw)
+                                }
+                                if (snapCenterY) {
+                                    drawLine(green, Offset(0f, size.height / 2f), Offset(size.width, size.height / 2f), lw)
+                                }
+                            }
+                        }
+
                         boxes.forEach { box ->
                             val focused = box.id == editingId
                             // 单击选中、双击进入输入的框都显示边框
                             val selected = focused || box.id == selectedBoxId
                             // 中间态门控：某个框正在编辑（editingId 非空）时，
-                            // 只有它自己可操作（拉下抽屉后能直接拖/捏/双击重新打开输入）；
-                            // 其它框一律不挂手势，点它们不会被改、也不会被带进编辑。
+                            // 只有它自己可操作；其它框一律不挂手势，点它们不会被改、也不会被带进编辑。
                             val boxEnabled = tool == EditTool.TEXT &&
                                 (editingId == null || editingId == box.id)
-                            // 框线颜色跟随「框色」选项（白 / 淡灰），内部透明不铺底色，
-                            // 两侧圆点用同一个颜色，切换框色时框与圆点一起变。
+                            // 框线颜色跟随「框色」选项（白 / 淡灰），内部透明不铺底色。
                             val frameColor = Color(box.bgColor)
+
+                            // 外层：尺寸 = 文字框本体；transformOrigin=Center 即本体中心，
+                            // 与保存时 drawTexts 以 (x+w/2, y+行高/2) 为轴严格对齐。
                             Box(
                                 Modifier
-                                    // 解除参照框 size(wpx,hpx) 施加的 maxWidth/maxHeight 约束：
-                                    // 之前 Column 的宽度被卡在图片宽、Text 的高度被卡在图片高，
-                                    // 于是文字撑不高、右边圆点也在图片右缘就"拉不动"了。
-                                    // unbounded 让内容按真实尺寸测量，超出图片照样显示与操作。
+                                    // 解除参照框 size(wpx,hpx) 的 maxWidth/maxHeight 约束，允许溢出图片。
                                     .wrapContentSize(Alignment.TopStart, unbounded = true)
                                     .offset {
+                                        // 定位到「文字框本体」左上角（不是旋转键）：松手点即框中心
                                         IntOffset(
                                             (box.x * sf).roundToInt(),
                                             (box.y * sf).roundToInt()
                                         )
                                     }
-                                    // 文本框自身旋转：以框内容中心为轴（transformOrigin=Center），
-                                    // 边框、文字、左右手柄一起转，和保存时的 canvas.rotate 同一锚点。
                                     .graphicsLayer {
                                         transformOrigin = TransformOrigin(0.5f, 0.5f)
                                         rotationZ = box.rotation
                                     }
-                                    // 内部透明：不铺底色，只有文字可见。
-                                    // 框线改画在内层「框 Box」（只包文字）上，按钮移到框外、不被框线框住。
                                     .then(
                                         if (boxEnabled) Modifier
-                                            // 一个手势入口统一处理：单击选中 / 双击输入 / 单指移动 / 双指捏合缩放
+                                            // 一个手势入口统一处理：单击选中 / 双击输入 / 单指移动(带居中磁吸) / 双指缩放
                                             .pointerInput(box.id, sf) {
                                                 val tapSlop = 6.dp.toPx()
+                                                // 居中磁吸阈值：屏幕 8dp 换算成原图像素（centerSnap 内部用原图坐标比较）
+                                                val snapThr = 8.dp.toPx() / sf
                                                 awaitEachGesture {
                                                     val down = awaitFirstDown(requireUnconsumed = true)
+                                                    // 磁吸用「未吸附的原始左上角」累加，显示位置由 centerSnap 钳制，
+                                                    // 这样在吸附范围内框不动、离开范围连续跟随，不会抽搐掰回。
+                                                    var rawX = 0f
+                                                    var rawY = 0f
+                                                    var haveRaw = false
                                                     var travel = 0f
                                                     var pinching = false
                                                     var consumedElsewhere = false
@@ -735,13 +753,16 @@ fun EditScreen(
                                                             if (z != 1f && z.isFinite()) {
                                                                 boxes = boxes.map { b ->
                                                                     if (b.id == box.id) {
-                                                                        // 严格等比：只给字号定一个上下界，宽度用「字号实际变化比例」同比缩放。
-                                                                        // 之前宽度单独 coerceIn，字号到顶/到底后宽度还在变，比例就崩了。
                                                                         val ns = (b.sizePx * z).coerceIn(8f, bmpH * 0.4f)
                                                                         val ratio = ns / b.sizePx
+                                                                        val oh = estimateBoxHeight(b)
+                                                                        val cx = b.x + b.widthPx / 2f
+                                                                        val cy = b.y + oh / 2f
                                                                         b.copy(
                                                                             sizePx = ns,
-                                                                            widthPx = b.widthPx * ratio
+                                                                            widthPx = b.widthPx * ratio,
+                                                                            x = cx - b.widthPx * ratio / 2f,
+                                                                            y = cy - oh * ratio / 2f
                                                                         )
                                                                     } else b
                                                                 }
@@ -755,28 +776,39 @@ fun EditScreen(
                                                             consumedElsewhere = true
                                                             break
                                                         }
-                                                        // 抽搐根因：pointerInput 挂在这个会移动的框上，c.position 是
-                                                        // 「相对框自身左上角」的局部坐标。框每移动一帧，下一帧的局部坐标基准
-                                                        // 就跟着偏移；用跨帧保存的 lastPos 相减，delta 会正负交替 → 走走停停。
-                                                        // 改用同一事件内的 position - previousPosition：这两个都基于框当前
-                                                        // 坐标系，差值就是这帧手指的真实位移，与框自身位置无关（Compose 官方
-                                                        // detectDragGestures 正是这么算 dragAmount 的）。
+                                                        // 用同一事件内的 position - previousPosition，跟框自身位置无关，
+                                                        // 避免移动时 delta 正负交替导致走走停停（抽搐）。
                                                         val frameDelta = c.position - c.previousPosition
                                                         travel += frameDelta.getDistance()
                                                         if (travel > tapSlop) {
                                                             selectedBoxId = box.id
-                                                            boxes = boxes.map { b ->
-                                                                if (b.id == box.id) b.copy(
-                                                                    // 允许框自由移到图片/屏幕外：边界放到图片尺寸的很多倍，
-                                                                    // 只防止数值彻底拖丢，不再卡在图片边缘
-                                                                    x = (b.x + frameDelta.x / sf).coerceIn(-bmpW * 8f, bmpW * 8f),
-                                                                    y = (b.y + frameDelta.y / sf).coerceIn(-bmpH * 8f, bmpH * 8f)
-                                                                ) else b
+                                                            val cur = boxes.firstOrNull { it.id == box.id }
+                                                            if (cur != null) {
+                                                                if (!haveRaw) {
+                                                                    rawX = cur.x
+                                                                    rawY = cur.y
+                                                                    haveRaw = true
+                                                                }
+                                                                rawX += frameDelta.x / sf
+                                                                rawY += frameDelta.y / sf
+                                                                boxes = boxes.map { b ->
+                                                                    if (b.id != box.id) b else {
+                                                                        val s = centerSnap(b, rawX, rawY, bmpW, bmpH, snapThr)
+                                                                        snapCenterX = s.snapX
+                                                                        snapCenterY = s.snapY
+                                                                        b.copy(
+                                                                            x = s.x.coerceIn(-bmpW * 8f, bmpW * 8f),
+                                                                            y = s.y.coerceIn(-bmpH * 8f, bmpH * 8f)
+                                                                        )
+                                                                    }
+                                                                }
                                                             }
                                                             c.consume()
                                                         }
                                                     }
-                                                    if (!pinching && !consumedElsewhere && travel < tapSlop) {
+                                                    snapCenterX = false
+                                                    snapCenterY = false
+                                                    if (!pinching && !consumedElsewhere && travel < tapSlop && !down.isConsumed) {
                                                         val now = System.currentTimeMillis()
                                                         if (box.id == lastTapBoxId && now - lastTapTime < 320L) {
                                                             selectedBoxId = box.id
@@ -798,28 +830,120 @@ fun EditScreen(
                                         else Modifier
                                     )
                             ) {
-                                Column(
-                                    Modifier.width(with(density) { (box.widthPx * sf).toDp() }),
-                                    horizontalAlignment = Alignment.CenterHorizontally
+                                // ── 本体：尺寸决定外层，描边只包文字（决定旋转轴与保存落点）──
+                                Box(
+                                    Modifier
+                                        .width(with(density) { (box.widthPx * sf).toDp() })
+                                        .then(
+                                            if (selected) Modifier
+                                                .border(1.5.dp, frameColor, RoundedCornerShape(3.dp))
+                                                .padding(2.dp)
+                                            else Modifier.padding(2.dp)
+                                        )
                                 ) {
-                                    // ── 上：旋转键（按住拖动：横向旋转 / 纵向缩放，均以框中心为轴）──
-                                    // 按钮尺寸固定 dp，不随文本框字号变大；底色=框色，图标取反色保证可见。
-                                    // 上下各放一个对称的按钮，内容垂直中心仍落在文字中点，旋转轴与保存一致。
+                                    Text(
+                                        text = box.text.ifBlank { if (focused) "输入文字…" else " " },
+                                        style = TextStyle(
+                                            color = if (box.text.isBlank() && focused) {
+                                                Color(0x88FFFFFF)
+                                            } else {
+                                                Color(box.color)
+                                            },
+                                            fontSize = with(density) { (box.sizePx * sf).toSp() },
+                                            lineHeight = with(density) { (box.sizePx * sf * 1.25f).toSp() },
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        softWrap = true,
+                                        // 不限制行数：文字在当前宽度下自动折行，超出就往下顺延
+                                        maxLines = Int.MAX_VALUE
+                                    )
+
+                                    // ── 左右边中点的圆手柄：仅选中且可操作时显示 ──
+                                    // 拖改宽度（widthPx）；框高不存固定值，随文字折行自动伸展
                                     if (selected && boxEnabled) {
+                                        val handleColor = frameColor
+                                        val handleR = 5.dp
+                                        val hitR = 14.dp
+                                        fun edgeHandle(axis: Int): Modifier = Modifier
+                                            .offset {
+                                                IntOffset(
+                                                    (if (axis == 0) -1 else 1) * hitR.toPx().roundToInt(),
+                                                    0
+                                                )
+                                            }
+                                            .size(hitR * 2)
+                                            .pointerInput(box.id, axis, sf) {
+                                                detectDragGestures(
+                                                    onDragStart = { selectedBoxId = box.id },
+                                                    onDrag = { change, amount ->
+                                                        change.consume()
+                                                        boxes = boxes.map { b ->
+                                                            if (b.id != box.id) b else when (axis) {
+                                                                0 -> {
+                                                                    val right = b.x + b.widthPx
+                                                                    val nx = (b.x + amount.x / sf)
+                                                                        .coerceIn(-bmpW * 8f, right - b.sizePx * 2f)
+                                                                    b.copy(x = nx, widthPx = right - nx)
+                                                                }
+                                                                else -> b.copy(
+                                                                    widthPx = (b.widthPx + amount.x / sf)
+                                                                        .coerceIn(b.sizePx * 2f, bmpW * 8f)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                            .drawBehind {
+                                                drawCircle(color = handleColor, radius = handleR.toPx(), center = center)
+                                            }
+
+                                        Box(edgeHandle(0).align(Alignment.CenterStart))
+                                        Box(edgeHandle(1).align(Alignment.CenterEnd))
+                                    }
+                                }
+
+                                // ── 附件层：尺寸 = 父 Box（不参与测量），随框一起旋转 ──
+                                // 旋转键 / 移动键挂在框外，用细线与框相连；它们不是文本框的一部分。
+                                if (selected && boxEnabled) {
+                                    Box(Modifier.matchParentSize()) {
+                                        // 上：细线（框顶往上 10dp）+ 旋转键（再往上 22dp）
                                         Box(
                                             Modifier
+                                                .align(Alignment.TopCenter)
+                                                .offset(y = (-10).dp)
+                                                .width(1.5.dp)
+                                                .height(10.dp)
+                                                .background(frameColor)
+                                        )
+                                        Box(
+                                            Modifier
+                                                .align(Alignment.TopCenter)
+                                                .offset(y = (-32).dp)
                                                 .size(22.dp)
                                                 .clip(CircleShape)
                                                 .background(frameColor)
                                                 .pointerInput(box.id, sf) {
+                                                    var rawAngle = 0f
+                                                    var haveAngle = false
                                                     detectDragGestures(
-                                                        onDragStart = { selectedBoxId = box.id },
+                                                        onDragStart = {
+                                                            selectedBoxId = box.id
+                                                            rawAngle = boxes.firstOrNull { it.id == box.id }?.rotation ?: 0f
+                                                            haveAngle = true
+                                                        },
                                                         onDrag = { change, amount ->
                                                             change.consume()
                                                             boxes = boxes.map { b ->
                                                                 if (b.id != box.id) b else {
-                                                                    // 旋转 + 缩放都以框中心为轴：
-                                                                    // 缩放改的是 sizePx/widthPx，同步回推 x/y 保持中心不动。
+                                                                    if (!haveAngle) {
+                                                                        rawAngle = b.rotation
+                                                                        haveAngle = true
+                                                                    }
+                                                                    // 横向拖动旋转（rawAngle 连续累加），四向磁吸锁定在 0/90/180/270
+                                                                    rawAngle += amount.x * 0.6f
+                                                                    val nr = snapAngle(rawAngle)
+                                                                    // 纵向拖动等比缩放，以框中心为轴
                                                                     val ns = (b.sizePx * (1f - amount.y * 0.01f))
                                                                         .coerceIn(8f, bmpH * 0.4f)
                                                                     val ratio = ns / b.sizePx
@@ -829,7 +953,7 @@ fun EditScreen(
                                                                     val cx = b.x + b.widthPx / 2f
                                                                     val cy = b.y + oh / 2f
                                                                     b.copy(
-                                                                        rotation = (b.rotation + amount.x * 0.6f) % 360f,
+                                                                        rotation = nr,
                                                                         sizePx = ns,
                                                                         widthPx = nw,
                                                                         x = cx - nw / 2f,
@@ -848,130 +972,62 @@ fun EditScreen(
                                                 modifier = Modifier.size(14.dp)
                                             )
                                         }
-                                        // 细连线：宽度与框描边同粗（1.5.dp），颜色同框色
+
+                                        // 下：细线（框底往下 10dp）+ 移动键（再往下 22dp）
                                         Box(
                                             Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .offset(y = 10.dp)
                                                 .width(1.5.dp)
                                                 .height(10.dp)
                                                 .background(frameColor)
                                         )
-                                    }
-
-                                    // 上细连线之后是文字框本体：描边只包文字
-                                    Box(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .then(
-                                                if (selected) Modifier
-                                                    .border(1.5.dp, frameColor, RoundedCornerShape(3.dp))
-                                                    .padding(2.dp)
-                                                else Modifier.padding(2.dp)
-                                            )
-                                    ) {
-                                        Text(
-                                            text = box.text.ifBlank { if (focused) "输入文字…" else " " },
-                                            style = TextStyle(
-                                                color = if (box.text.isBlank() && focused) {
-                                                    Color(0x88FFFFFF)
-                                                } else {
-                                                    Color(box.color)
-                                                },
-                                                fontSize = with(density) { (box.sizePx * sf).toSp() },
-                                                lineHeight = with(density) { (box.sizePx * sf * 1.25f).toSp() },
-                                                fontWeight = FontWeight.Medium
-                                            ),
-                                            softWrap = true,
-                                            // 不限制行数：文字在当前宽度下自动折行，超出就往下顺延
-                                            maxLines = Int.MAX_VALUE
-                                        )
-
-                                        // ── 左右边中点的圆手柄：仅选中且可操作时显示 ──
-                                        // 拖改宽度（widthPx）；框高不存固定值，随文字折行自动伸展
-                                        if (selected && boxEnabled) {
-                                    // 圆点用与框线相同的颜色（白 / 淡灰），跟着框色一起变
-                                    val handleColor = frameColor
-                                    val handleR = 5.dp
-                                    val hitR = 14.dp
-                                    // 圆点用 Box 的垂直居中对齐，而不是按估算高度手动算 y：
-                                    // 框高随文字折行实时变化时，中点由布局给出，圆点自然跟着上下移动，
-                                    // 且始终在两侧正中（不受中文折行估算误差影响）。
-                                    fun edgeHandle(axis: Int): Modifier = Modifier
-                                        .offset {
-                                            // 把命中圆点中心压到框的左/右边缘线上：
-                                            // CenterStart 时圆心在 x=hitR，左移 hitR；
-                                            // CenterEnd 时圆心在 x=W-hitR，右移 hitR。
-                                            IntOffset(
-                                                (if (axis == 0) -1 else 1) * hitR.toPx().roundToInt(),
-                                                0
-                                            )
-                                        }
-                                        .size(hitR * 2)
-                                        .pointerInput(box.id, axis, sf) {
-                                            detectDragGestures(
-                                                onDragStart = { selectedBoxId = box.id },
-                                                onDrag = { change, amount ->
-                                                    change.consume()
-                                                    boxes = boxes.map { b ->
-                                                        if (b.id != box.id) b else when (axis) {
-                                                            // 左边手柄：改宽度同时右移左边，右边界固定。
-                                                            // 不再用图片宽做边界——框可以拉到图片/屏幕外，只保留一个
-                                                            // 极宽的防失控上限和"最小宽度"约束即可。
-                                                            0 -> {
-                                                                val right = b.x + b.widthPx
-                                                                val nx = (b.x + amount.x / sf)
-                                                                    .coerceIn(-bmpW * 8f, right - b.sizePx * 2f)
-                                                                b.copy(x = nx, widthPx = right - nx)
-                                                            }
-                                                            // 右边手柄：只改宽度，左边界固定。上限放到图片宽的
-                                                            // 很多倍（不再卡在 bmpW*3），文字再多也能把框拉宽到图片外。
-                                                            else -> b.copy(
-                                                                widthPx = (b.widthPx + amount.x / sf)
-                                                                    .coerceIn(b.sizePx * 2f, bmpW * 8f)
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            )
-                                        }
-                                        .drawBehind {
-                                            drawCircle(
-                                                color = handleColor,
-                                                radius = handleR.toPx(),
-                                                center = center
-                                            )
-                                        }
-
-                                        Box(edgeHandle(0).align(Alignment.CenterStart))
-                                        Box(edgeHandle(1).align(Alignment.CenterEnd))
-                                        }
-                                    }
-
-                                    // ── 框外·下：细连线 + 移动键 ──
-                                    // 与上细线、上按钮严格对称，整体垂直中心仍落在文字中点
-                                    if (selected && boxEnabled) {
                                         Box(
                                             Modifier
-                                                .width(1.5.dp)
-                                                .height(10.dp)
-                                                .background(frameColor)
-                                        )
-                                        // 移动键：按住拖动平移文本框，不改变字号/宽度/旋转
-                                        Box(
-                                            Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .offset(y = 32.dp)
                                                 .size(22.dp)
                                                 .clip(CircleShape)
                                                 .background(frameColor)
                                                 .pointerInput(box.id, sf) {
+                                                    val snapThr = 8.dp.toPx() / sf
+                                                    var rawX = 0f
+                                                    var rawY = 0f
+                                                    var haveRaw = false
                                                     detectDragGestures(
-                                                        onDragStart = { selectedBoxId = box.id },
+                                                        onDragStart = {
+                                                            selectedBoxId = box.id
+                                                            val cur = boxes.firstOrNull { it.id == box.id }
+                                                            if (cur != null) {
+                                                                rawX = cur.x
+                                                                rawY = cur.y
+                                                                haveRaw = true
+                                                            }
+                                                        },
                                                         onDrag = { change, amount ->
                                                             change.consume()
                                                             boxes = boxes.map { b ->
-                                                                if (b.id != box.id) b else b.copy(
-                                                                    x = (b.x + amount.x / sf).coerceIn(-bmpW * 8f, bmpW * 8f),
-                                                                    y = (b.y + amount.y / sf).coerceIn(-bmpH * 8f, bmpH * 8f)
-                                                                )
+                                                                if (b.id != box.id) b else {
+                                                                    if (!haveRaw) {
+                                                                        rawX = b.x
+                                                                        rawY = b.y
+                                                                        haveRaw = true
+                                                                    }
+                                                                    rawX += amount.x / sf
+                                                                    rawY += amount.y / sf
+                                                                    val s = centerSnap(b, rawX, rawY, bmpW, bmpH, snapThr)
+                                                                    snapCenterX = s.snapX
+                                                                    snapCenterY = s.snapY
+                                                                    b.copy(
+                                                                        x = s.x.coerceIn(-bmpW * 8f, bmpW * 8f),
+                                                                        y = s.y.coerceIn(-bmpH * 8f, bmpH * 8f)
+                                                                    )
+                                                                }
                                                             }
+                                                        },
+                                                        onDragEnd = {
+                                                            snapCenterX = false
+                                                            snapCenterY = false
                                                         }
                                                     )
                                                 },
@@ -1501,6 +1557,40 @@ private fun estimateBoxHeight(b: TextBox): Float {
     val cpl = (b.widthPx / (b.sizePx * 0.62f)).toInt().coerceAtLeast(1)
     val lines = b.text.split('\n').sumOf { seg -> seg.length / cpl + 1 }.coerceAtLeast(1)
     return lines * b.sizePx * 1.25f
+}
+
+/**
+ * 旋转四向磁吸：把任意角度吸附到最近的 0/90/180/270。
+ *
+ * 关键在「范围内不动」：调用方把未吸附的连续角度 rawAngle 累加后传进来，
+ * 只要它离某个直角不超过 [SNAP_DEG]，就返回那个直角（框看起来被吸住不动）；
+ * 一旦手指拖出范围，就连续返回真实角度 —— 全程不做「先转过去再掰回来」的动画，
+ * 所以不会抽搐。
+ */
+private const val SNAP_DEG = 12f
+
+private fun snapAngle(raw: Float): Float {
+    val norm = ((raw % 360f) + 360f) % 360f
+    val nearest = (norm / 90f).roundToInt() * 90f        // 0 / 90 / 180 / 270 / 360
+    return if (abs(norm - nearest) <= SNAP_DEG) (nearest % 360f) else norm
+}
+
+/**
+ * 文本框移动的居中磁吸：把「未吸附的原始左上角」按框中心是否贴近图片中心，
+ * 钳制到横向/纵向正中（原图像素）。同样靠外部累加 raw 坐标实现「范围内不动」。
+ * 命中的方向会通过 [snapCenterX]/[snapCenterY] 对应的返回值体现，用于画绿色辅助线。
+ */
+private data class CenterSnapResult(val x: Float, val y: Float, val snapX: Boolean, val snapY: Boolean)
+
+private fun centerSnap(b: TextBox, rawX: Float, rawY: Float, bmpW: Int, bmpH: Int, threshold: Float): CenterSnapResult {
+    val h = estimateBoxHeight(b)
+    val cx = rawX + b.widthPx / 2f
+    val cy = rawY + h / 2f
+    val snapX = abs(cx - bmpW / 2f) <= threshold
+    val snapY = abs(cy - bmpH / 2f) <= threshold
+    val x = if (snapX) bmpW / 2f - b.widthPx / 2f else rawX
+    val y = if (snapY) bmpH / 2f - h / 2f else rawY
+    return CenterSnapResult(x, y, snapX, snapY)
 }
 
 /**

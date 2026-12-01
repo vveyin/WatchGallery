@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +54,9 @@ fun SettingsDrawer(
     /** 面板被浮层盖住的程度：1 = 完全露出，0 = 完全退开（回收站的返回底层）。
      *  用 lambda 而不是 Float：进度每帧都在变，放进绘制阶段读只重绘不重组。 */
     coverProgress: () -> Float = { 1f },
+    /** 底部索引条：主界面屏数（1 = 图片视频合并，只画一条线；2 = 图片/视频两屏画两段） */
+    pageCount: Int = 1,
+    currentPage: Int = 0,
     content: @Composable () -> Unit
 ) {
     val density = LocalDensity.current
@@ -115,7 +119,11 @@ fun SettingsDrawer(
                     },
                 contentAlignment = Alignment.BottomCenter
             ) {
-                GrabLine(modifier = Modifier.padding(bottom = 12.dp))
+                PageIndicator(
+                    pageCount = pageCount,
+                    currentPage = currentPage,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
             }
         }
 
@@ -179,7 +187,7 @@ fun SettingsDrawer(
     }
 }
 
-/** 白色半透明引导细线 */
+/** 白色半透明引导细线（抽屉顶部下滑把手用） */
 @Composable
 private fun GrabLine(modifier: Modifier = Modifier) {
     Box(
@@ -189,4 +197,39 @@ private fun GrabLine(modifier: Modifier = Modifier) {
             .clip(CircleShape)
             .background(Color.White.copy(alpha = 0.55f))
     )
+}
+
+/**
+ * 主界面底部索引条：替代原来那条白色细线，同时仍是上滑打开设置的把手区域。
+ *
+ * - 两屏（图片 / 视频）：画两段半透明短条，当前屏那段更亮更长，像相册的页码指示；
+ * - 单屏（图片视频共同展示）：退化为原来的一条细线。
+ * 位置本身不会被点击切页（切页靠左右滑），只是视觉指示 + 上滑手势区。
+ */
+@Composable
+private fun PageIndicator(
+    pageCount: Int,
+    currentPage: Int,
+    modifier: Modifier = Modifier
+) {
+    if (pageCount <= 1) {
+        GrabLine(modifier)
+        return
+    }
+    Row(
+        modifier = modifier,
+        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        repeat(pageCount) { i ->
+            val active = i == currentPage
+            Box(
+                Modifier
+                    .width(if (active) 20.dp else 8.dp)
+                    .height(3.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = if (active) 0.85f else 0.4f))
+            )
+        }
+    }
 }

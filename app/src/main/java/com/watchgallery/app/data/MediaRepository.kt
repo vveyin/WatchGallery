@@ -34,7 +34,11 @@ data class Photo(
      * 所在文件夹的规范化路径：相对存储根、无首尾斜杠，如 `Pictures/Watch`。
      * 存储根目录下的照片为空串；应用内导入的照片为 [IMPORTED_FOLDER]。
      */
-    val folderPath: String = ""
+    val folderPath: String = "",
+    /** 是否为视频（图片与视频共用同一数据模型，便于统一列表 / 文件夹 / 大图浏览） */
+    val isVideo: Boolean = false,
+    /** 视频时长（毫秒），图片为 0 */
+    val durationMs: Long = 0L
 ) {
     val isLandscape: Boolean get() = width > height
 
@@ -104,6 +108,7 @@ data class ScanReport(
     val permissionGranted: Boolean = false,
     val imagesRows: Int = 0,
     val filesRows: Int = 0,
+    val videosRows: Int = 0,
     val dirHits: Int = 0,
     val importedCount: Int = 0,
     val scanTriggered: Boolean = false,
@@ -112,7 +117,7 @@ data class ScanReport(
 ) {
     val summary: String
         get() = "系统 Android $sdk · 权限${if (permissionGranted) "已授予" else "未授予"}\n" +
-                "媒体库 $imagesRows 条 · 文件表 $filesRows 条\n" +
+                "媒体库 $imagesRows 条 · 文件表 $filesRows 条 · 视频 $videosRows 条\n" +
                 "目录扫描 $dirHits 张 · 已导入 $importedCount 张"
 }
 
@@ -171,18 +176,22 @@ class MediaRepository(private val context: Context) {
     suspend fun scan(): ScanResult = withContext(Dispatchers.IO) {
         val errors = mutableListOf<String>()
         val collected = LinkedHashMap<String, Photo>()
-        val usedIds = HashSet<Long>()
+        // 图片与视频的 MediaStore _ID 来自不同表，可能撞号；按「类型:id」命名空间去重，
+        // 否则一张 id=5 的图片会把 id=5 的视频顶掉。uri 仍做第一重去重。
+        val usedIds = HashSet<String>()
         var imagesRows = 0
         var filesRows = 0
+        var videosRows = 0
         var dirHits = 0
 
         fun addAll(list: List<Photo>) {
             list.forEach { photo ->
-                // 双重去重：uri 相同（同一条目被多卷查到）或 id 相同（跨卷同 _ID）都跳过。
+                // 双重去重：uri 相同（同一条目被多卷查到）或「类型:id」相同（跨卷同 _ID）都跳过。
                 // 只按 uri 去重时，两张 uri 不同但 _ID 相同的照片会让 Compose 的
                 // key 重复，直接抛 IllegalArgumentException 崩溃（v0.8 实测）。
                 if (collected.containsKey(photo.uri.toString())) return@forEach
-                if (!usedIds.add(photo.id)) return@forEach
+                val idKey = "${if (photo.isVideo) "v" else "i"}:${photo.id}"
+                if (!usedIds.add(idKey)) return@forEach
                 collected[photo.uri.toString()] = photo
             }
         }
@@ -191,9 +200,17 @@ class MediaRepository(private val context: Context) {
         val images = queryImages(errors).also { imagesRows = it.size }
         addAll(images)
 
-        // 2) files 表兜底
-        if (collected.isEmpty()) {
+        // 1b) video 表（逐卷）：视频单独一张表，和图片合并进同一列表
+        val videos = queryVideos(errors).also { videosRows = it.size }
+        addAll(videos)
+
+        // 2) files 表兜底：图片、视频各自在没有任何命中时才查（部分 ROM 只维护 files 表）
+        if (collected.none { !it.value.isVideo }) {
             val files = queryFilesTable(errors).also { filesRows = it.size }
+            addAll(files)
+        }
+        if (collected.none { it.value.isVideo }) {
+            val files = queryVideoFilesTable(errors).also { videosRows = maxOf(videosRows, it.size) }
             addAll(files)
         }
 
@@ -232,6 +249,7 @@ class MediaRepository(private val context: Context) {
                 permissionGranted = hasMediaPermission(),
                 imagesRows = imagesRows,
                 filesRows = filesRows,
+                videosRows = videosRows,
                 dirHits = dirHits,
                 importedCount = imported.size,
                 scanTriggered = scanTriggered,
@@ -300,6 +318,161 @@ class MediaRepository(private val context: Context) {
         )
         list.add(MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
         return list.distinct()
+    }
+
+    /** 视频集合（逐卷），与图片集合同构 */
+    private fun videoCollections(): List<Uri> {
+        val list = mutableListOf<Uri>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                MediaStore.getExternalVolumeNames(context).forEach {
+                    list.add(MediaStore.Video.Media.getContentUri(it))
+                }
+            }
+        }
+        list.add(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+            else
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        )
+        list.add(MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+        return list.distinct()
+    }
+
+    /** 从 MediaStore.Video 查视频，映射成统一的 Photo（isVideo=true） */
+    private fun queryVideos(errors: MutableList<String>): List<Photo> {
+        val projection = arrayOf(
+            MediaStore.Video.Media._ID,
+            MediaStore.Video.Media.DISPLAY_NAME,
+            MediaStore.Video.Media.DATE_ADDED,
+            MediaStore.Video.Media.DATE_MODIFIED,
+            MediaStore.Video.Media.WIDTH,
+            MediaStore.Video.Media.HEIGHT,
+            MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
+            MediaStore.Video.Media.MIME_TYPE,
+            MediaStore.Video.Media.SIZE,
+            MediaStore.Video.Media.DURATION,
+            MediaStore.MediaColumns.RELATIVE_PATH,
+            MediaStore.MediaColumns.DATA
+        )
+        val out = mutableListOf<Photo>()
+        val seen = HashSet<String>()
+        videoCollections().forEach { collection ->
+            try {
+                context.contentResolver.query(collection, projection, null, null, null)?.use { cursor ->
+                    val idCol = cursor.getColumnIndex(MediaStore.Video.Media._ID)
+                    if (idCol < 0) return@use
+                    val nameCol = cursor.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME)
+                    val dateCol = cursor.getColumnIndex(MediaStore.Video.Media.DATE_ADDED)
+                    val modCol = cursor.getColumnIndex(MediaStore.Video.Media.DATE_MODIFIED)
+                    val wCol = cursor.getColumnIndex(MediaStore.Video.Media.WIDTH)
+                    val hCol = cursor.getColumnIndex(MediaStore.Video.Media.HEIGHT)
+                    val bucketCol = cursor.getColumnIndex(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
+                    val mimeCol = cursor.getColumnIndex(MediaStore.Video.Media.MIME_TYPE)
+                    val sizeCol = cursor.getColumnIndex(MediaStore.Video.Media.SIZE)
+                    val durCol = cursor.getColumnIndex(MediaStore.Video.Media.DURATION)
+                    val relCol = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                    val dataCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(idCol)
+                        val uri = ContentUris.withAppendedId(collection, id)
+                        if (!seen.add(uri.toString())) continue
+                        var date = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
+                        if (date == 0L && modCol >= 0) date = cursor.getLong(modCol)
+                        val bucket = if (bucketCol >= 0) cursor.getString(bucketCol) ?: "其他" else "其他"
+                        out.add(
+                            Photo(
+                                id = id,
+                                uri = uri,
+                                displayName = if (nameCol >= 0) cursor.getString(nameCol) ?: "VID_$id" else "VID_$id",
+                                dateAdded = date,
+                                width = if (wCol >= 0) cursor.getInt(wCol) else 0,
+                                height = if (hCol >= 0) cursor.getInt(hCol) else 0,
+                                bucketName = bucket,
+                                mimeType = if (mimeCol >= 0) cursor.getString(mimeCol) ?: "video/*" else "video/*",
+                                size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L,
+                                folderPath = folderOf(
+                                    if (relCol >= 0) cursor.getString(relCol) else null,
+                                    if (dataCol >= 0) cursor.getString(dataCol) else null,
+                                    bucket
+                                ),
+                                isVideo = true,
+                                durationMs = if (durCol >= 0) cursor.getLong(durCol) else 0L
+                            )
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                errors.add("videos($collection): ${e.javaClass.simpleName} ${e.message}")
+            }
+        }
+        return out
+    }
+
+    /** files 表兜底查视频（只在 video 表一条都没查到时用） */
+    private fun queryVideoFilesTable(errors: MutableList<String>): List<Photo> {
+        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+            MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        else
+            MediaStore.Files.getContentUri("external")
+        val projection = arrayOf(
+            MediaStore.Files.FileColumns._ID,
+            MediaStore.Files.FileColumns.DISPLAY_NAME,
+            MediaStore.Files.FileColumns.DATE_ADDED,
+            MediaStore.Files.FileColumns.DATE_MODIFIED,
+            MediaStore.Files.FileColumns.MIME_TYPE,
+            MediaStore.Files.FileColumns.SIZE,
+            MediaStore.Files.FileColumns.DURATION,
+            MediaStore.MediaColumns.RELATIVE_PATH,
+            MediaStore.MediaColumns.DATA
+        )
+        val out = mutableListOf<Photo>()
+        try {
+            val selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE}=?"
+            val args = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString())
+            context.contentResolver.query(collection, projection, selection, args, null)?.use { cursor ->
+                val idCol = cursor.getColumnIndex(MediaStore.Files.FileColumns._ID)
+                if (idCol < 0) return@use
+                val nameCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.DISPLAY_NAME)
+                val dateCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.DATE_ADDED)
+                val modCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.DATE_MODIFIED)
+                val mimeCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.MIME_TYPE)
+                val sizeCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.SIZE)
+                val durCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.DURATION)
+                val relCol = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                val dataCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idCol)
+                    var date = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
+                    if (date == 0L && modCol >= 0) date = cursor.getLong(modCol)
+                    out.add(
+                        Photo(
+                            id = id,
+                            uri = ContentUris.withAppendedId(collection, id),
+                            displayName = if (nameCol >= 0) cursor.getString(nameCol) ?: "VID_$id" else "VID_$id",
+                            dateAdded = date,
+                            width = 0,
+                            height = 0,
+                            bucketName = "其他",
+                            mimeType = if (mimeCol >= 0) cursor.getString(mimeCol) ?: "video/*" else "video/*",
+                            size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L,
+                            folderPath = folderOf(
+                                if (relCol >= 0) cursor.getString(relCol) else null,
+                                if (dataCol >= 0) cursor.getString(dataCol) else null,
+                                ""
+                            ),
+                            isVideo = true,
+                            durationMs = if (durCol >= 0) cursor.getLong(durCol) else 0L
+                        )
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            errors.add("video-files: ${e.javaClass.simpleName} ${e.message}")
+        }
+        return out
     }
 
     private fun queryImages(errors: MutableList<String>): List<Photo> {
@@ -498,6 +671,7 @@ class MediaRepository(private val context: Context) {
     /** 目录直扫（Android 10 及以下，或目标目录恰好可读时有效） */
     private fun scanCommonDirs(errors: MutableList<String>): List<Photo> {
         val exts = setOf("jpg", "jpeg", "png", "webp", "bmp", "gif", "heic", "heif")
+        val videoExts = setOf("mp4", "mkv", "webm", "3gp", "mov", "avi", "m4v")
         val out = mutableListOf<Photo>()
         val seen = HashSet<String>()
 
@@ -511,23 +685,28 @@ class MediaRepository(private val context: Context) {
                 if (out.size > 3000) return
                 if (f.isDirectory) {
                     walk(f, depth + 1)
-                } else if (f.extension.lowercase() in exts && f.length() > 0) {
-                    val path = f.absolutePath
-                    if (!seen.add(path)) continue
-                    out.add(
-                        Photo(
-                            id = path.hashCode().toLong() and 0x7fffffff,
-                            uri = Uri.fromFile(f),
-                            displayName = f.name,
-                            dateAdded = f.lastModified() / 1000,
-                            width = 0,
-                            height = 0,
-                            bucketName = f.parentFile?.name ?: "其他",
-                            mimeType = "image/*",
-                            size = f.length(),
-                            folderPath = normalizeFolder(f.absolutePath.substringBeforeLast('/', ""))
+                } else {
+                    val ext = f.extension.lowercase()
+                    val isVid = ext in videoExts
+                    if ((ext in exts || isVid) && f.length() > 0) {
+                        val path = f.absolutePath
+                        if (!seen.add(path)) continue
+                        out.add(
+                            Photo(
+                                id = path.hashCode().toLong() and 0x7fffffff,
+                                uri = Uri.fromFile(f),
+                                displayName = f.name,
+                                dateAdded = f.lastModified() / 1000,
+                                width = 0,
+                                height = 0,
+                                bucketName = f.parentFile?.name ?: "其他",
+                                mimeType = if (isVid) "video/*" else "image/*",
+                                size = f.length(),
+                                folderPath = normalizeFolder(f.absolutePath.substringBeforeLast('/', "")),
+                                isVideo = isVid
+                            )
                         )
-                    )
+                    }
                 }
             }
         }
@@ -709,6 +888,34 @@ class MediaRepository(private val context: Context) {
             if (sender != null) RenameOutcome.NeedPermission(sender) else RenameOutcome.Failed
         } catch (e: Exception) {
             RenameOutcome.Failed
+        }
+    }
+
+    /**
+     * 取视频缩略图：优先 MediaStore 缓存的缩略图（已生成时最快），
+     * 没有则用 MediaMetadataRetriever 现场抓第一帧。失败返回 null。
+     */
+    fun videoThumbnail(photo: Photo, sizePx: Int): android.graphics.Bitmap? {
+        // 1) MediaStore 缩略图（仅 content:// 的 MediaStore 视频有）
+        if (photo.uri.scheme == "content" && photo.mimeType.startsWith("video")) {
+            try {
+                MediaStore.Video.Thumbnails.getThumbnail(
+                    context.contentResolver, photo.id,
+                    MediaStore.Video.Thumbnails.MINI_KIND, null
+                )?.let { return it }
+            } catch (_: Exception) {
+            }
+        }
+        // 2) 现场解第一帧
+        return try {
+            val retriever = android.media.MediaMetadataRetriever().apply {
+                setDataSource(context, photo.uri)
+            }
+            val frame = retriever.getFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            retriever.release()
+            frame
+        } catch (_: Exception) {
+            null
         }
     }
 
