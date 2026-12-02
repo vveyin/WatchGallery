@@ -194,6 +194,8 @@ fun GalleryScreen(
     // 文件夹列表的滚动状态提升到父级：进入子文件夹、右滑返回时复用同一个实例，
     // 退出子文件夹后列表仍停在原来的位置（否则新建的 LazyListState 从顶部开始）。
     val folderListState = rememberLazyListState()
+    // 视频屏的文件夹列表用独立滚动状态：两页可能同时组合，共用一个 LazyListState 会互相干扰
+    val videoFolderListState = rememberLazyListState()
 
     var permissionGranted by remember { mutableStateOf(hasMediaPermission(context)) }
     var needSettings by remember { mutableStateOf(false) }
@@ -397,7 +399,7 @@ fun GalleryScreen(
                                         folders = videoFolders,
                                         crownEvents = emptyFlow(),
                                         isRound = isRound,
-                                        listState = folderListState,
+                                        listState = videoFolderListState,
                                         onOpen = { viewModel.openVideoFolder(it.path) },
                                         onCreateFolder = { showCreateFolder = true },
                                         onLongPress = { folderMenu = it }
@@ -449,7 +451,7 @@ fun GalleryScreen(
                             folders = videoFolders,
                             crownEvents = if (pagerState.currentPage == 1) crownEvents else emptyFlow(),
                             isRound = isRound,
-                            listState = folderListState,
+                            listState = videoFolderListState,
                             onOpen = { viewModel.openVideoFolder(it.path) },
                             onCreateFolder = { showCreateFolder = true },
                             onLongPress = { folderMenu = it }
