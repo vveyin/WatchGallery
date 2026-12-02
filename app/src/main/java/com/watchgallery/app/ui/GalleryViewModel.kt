@@ -161,6 +161,96 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     /** 某个文件夹是否是应用内创建的（可删除） */
     fun isCreatedFolder(path: String): Boolean = path in _createdFolders.value
 
+    // ── 删除文件夹 + 撤销 ──
+
+    /**
+     * 最近一次删除文件夹的撤销信息（只存在内存里，重启后失效）。
+     * [backupNames] 是删除时写进回收站的备份文件名，撤销时据此把内容原样恢复到原目录。
+     */
+    data class FolderUndo(
+        val path: String,
+        val name: String,
+        val backupNames: List<String>,
+        /** 应用内创建的空文件夹：没有媒体，撤销只需把文件夹记录加回去 */
+        val wasEmptyCreated: Boolean
+    )
+
+    private val _folderUndo = MutableStateFlow<FolderUndo?>(null)
+    val folderUndo: StateFlow<FolderUndo?> = _folderUndo
+
+    /** 本次删除是否来自「删除文件夹」；成功后才写撤销信息 */
+    private var pendingFolderDelete: Pair<String, String>? = null
+
+    private fun finishFolderUndo(backupNames: List<String>) {
+        val p = pendingFolderDelete ?: return
+        pendingFolderDelete = null
+        _folderUndo.value = FolderUndo(p.first, p.second, backupNames, false)
+        _deleteToast.value = "已删除文件夹「${p.second}」，可在设置抽屉撤销"
+    }
+
+    /**
+     * 删除文件夹：该目录（含子目录）里的全部照片和视频先进回收站，再走系统确认真删。
+     * 应用内创建的空文件夹没有媒体，直接移除记录。
+     */
+    fun deleteFolder(path: String, name: String) {
+        val targets = visiblePhotos.value.filter {
+            it.folderPath == path || it.folderPath.startsWith("$path/")
+        }
+        if (targets.isEmpty()) {
+            if (_createdFolders.value.contains(path)) {
+                val next = _createdFolders.value - path
+                _createdFolders.value = next
+                prefs.edit().putStringSet("created_folders", HashSet(next)).apply()
+                repo.deleteUserFolderDir(path)
+            }
+            if (_openFolder.value == path) _openFolder.value = null
+            if (_openVideoFolder.value == path) _openVideoFolder.value = null
+            _folderUndo.value = FolderUndo(path, name, emptyList(), true)
+            _deleteToast.value = "已删除文件夹「$name」，可在设置抽屉撤销"
+            return
+        }
+        pendingFolderDelete = path to name
+        pendingCount = targets.size
+        pendingAll = targets
+        deleteFromViewer = false
+        startRealDelete(targets)
+    }
+
+    /** 撤销最近一次文件夹删除：把回收站里对应的备份恢复到原目录，文件夹随之重建 */
+    fun undoFolderDelete() {
+        val u = _folderUndo.value ?: return
+        viewModelScope.launch {
+            var restored = 0
+            if (u.backupNames.isNotEmpty()) {
+                val items = trashRepo.listPhotos().filter {
+                    it.uri.toString().substringAfterLast('/') in u.backupNames
+                }
+                if (items.isNotEmpty()) {
+                    restored = trashRepo.restoreBatch(items, _restoreKeepOriginalDate.value).count
+                }
+            }
+            if (u.wasEmptyCreated) {
+                if (u.path !in _createdFolders.value) {
+                    val next = _createdFolders.value + u.path
+                    _createdFolders.value = next
+                    prefs.edit().putStringSet("created_folders", HashSet(next)).apply()
+                    repo.createUserFolderDir(u.name)
+                }
+            } else if (restored == 0) {
+                // 删除后又被进回收站彻底删掉了：备份已不在，无法恢复
+                _folderUndo.value = null
+                _deleteToast.value = "内容已被彻底删除，无法撤销"
+                refreshTrash()
+                refresh()
+                return@launch
+            }
+            _folderUndo.value = null
+            _deleteToast.value = if (restored > 0) "已撤销删除，恢复 $restored 项" else "已撤销删除"
+            refreshTrash()
+            refresh()
+        }
+    }
+
     /**
      * 图片与视频共同展示开关（默认关）。
      * 关：图片、视频分两屏显示，底部索引条切换；
@@ -248,6 +338,24 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     val allFolders: StateFlow<List<FolderEntry>> =
         _allPhotos.map { buildFolders(it) }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    /** 视频屏的文件夹视图：只由视频派生的目录 + 应用内创建的空文件夹（已过滤隐藏） */
+    val videoFolders: StateFlow<List<FolderEntry>> =
+        combine(visiblePhotos, _createdFolders) { list, created ->
+            val base = buildFolders(list.filter { it.isVideo })
+            val vPaths = base.map { it.path }.toSet()
+            val extras = created.filter { it !in vPaths && !isFolderHidden(it, _hiddenFolders.value) }
+                .map { path ->
+                    val segs = path.split('/').filter { it.isNotBlank() }
+                    FolderEntry(
+                        path = path,
+                        name = segs.lastOrNull() ?: path,
+                        parentPath = segs.dropLast(1).joinToString("/"),
+                        photos = emptyList()
+                    )
+                }
+            (base + extras).sortedWith(compareByDescending<FolderEntry> { it.count }.thenBy { it.path })
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     // ── 当前打开的文件夹 ──
     private val _openFolder = MutableStateFlow<String?>(null)
     val openFolder: StateFlow<String?> = _openFolder
@@ -261,6 +369,25 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         if (_selectionMode.value) exitSelectionMode()
         _openFolder.value = null
     }
+
+    /** 视频屏独立打开的文件夹（与图片屏互不干扰，切屏不会串） */
+    private val _openVideoFolder = MutableStateFlow<String?>(null)
+    val openVideoFolder: StateFlow<String?> = _openVideoFolder
+
+    fun openVideoFolder(path: String) {
+        _openVideoFolder.value = path
+    }
+
+    fun closeVideoFolder() {
+        _openVideoFolder.value = null
+    }
+
+    /** 打开的视频文件夹里的视频（直接属于该目录，不含子目录） */
+    val videoFolderPhotos: StateFlow<List<Photo>> =
+        combine(visiblePhotos, _openVideoFolder) { list, path ->
+            if (path == null) emptyList()
+            else list.filter { it.isVideo && it.folderPath == path }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /** 当前打开的文件夹里的媒体（直接属于该目录，不含子目录） */
     val folderPhotos: StateFlow<List<Photo>> =
@@ -657,6 +784,8 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 pendingCount = 0
                 pendingAll = emptyList()
                 deleteFromViewer = false
+                // 文件夹删除作废，不要留到下一次删除时误挂撤销信息
+                pendingFolderDelete = null
                 exitSelectionMode()
                 return@launch
             }
@@ -699,6 +828,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             trashRepo.rollback(backupNames)
             _deleteToast.value = "已取消删除"
             deleteFromViewer = false
+            pendingFolderDelete = null
             return
         }
         viewModelScope.launch {
@@ -706,6 +836,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             // 备份留在回收站，随时可恢复。
             repo.deletePrivatePhotos(priv)
             _deleteToast.value = "已删除 $total 张图片"
+            finishFolderUndo(backupNames)
             exitSelectionMode()
             refreshTrash()
             refresh()
@@ -740,6 +871,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 trashRepo.rollback(pendingTrashNames)
                 pendingTrashNames = emptyList()
                 deleteFromViewer = false
+                pendingFolderDelete = null
                 exitSelectionMode()
                 return@launch
             }
@@ -747,10 +879,12 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             if (ok > 0) {
                 // 真删成功：备份留在回收站
                 _deleteToast.value = "已删除 $ok 张图片"
+                finishFolderUndo(pendingTrashNames)
             } else {
                 // 一张都没删掉：回滚备份，提示失败
                 trashRepo.rollback(pendingTrashNames)
                 _deleteToast.value = "删除失败"
+                pendingFolderDelete = null
             }
             pendingTrashNames = emptyList()
             pendingCount = 0

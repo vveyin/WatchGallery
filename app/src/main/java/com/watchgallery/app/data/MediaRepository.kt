@@ -64,7 +64,10 @@ data class FolderEntry(
     val photos: List<Photo>
 ) {
     val count: Int get() = photos.size
-    val cover: Photo? get() = photos.firstOrNull()
+    /** 封面优先用图片（Coil 解不了视频 uri）；纯视频文件夹返回 null，列表里显示文件夹图标 */
+    val cover: Photo? get() = photos.firstOrNull { !it.isVideo }
+    /** 整个文件夹都是视频（用于副标题显示「N 个视频」而不是「N 张」） */
+    val isVideoOnly: Boolean get() = photos.isNotEmpty() && photos.all { it.isVideo }
 }
 
 /** 把照片按文件夹分组，只保留「直接有图片」的文件夹 */

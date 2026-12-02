@@ -171,6 +171,11 @@ fun GalleryScreen(
     val mixedMedia by viewModel.mixedMedia.collectAsState()
     val videoPhotos by viewModel.videoPhotos.collectAsState()
     val vmPage by viewModel.currentPage.collectAsState()
+    // 视频屏自己的文件夹视图（与图片屏的 openFolder 互不干扰）
+    val videoFolders by viewModel.videoFolders.collectAsState()
+    val openVideoFolder by viewModel.openVideoFolder.collectAsState()
+    val videoFolderPhotos by viewModel.videoFolderPhotos.collectAsState()
+    val hiddenFolderPaths by viewModel.hiddenFolders.collectAsState()
 
     // 两屏：0 = 图片，1 = 视频。共同展示开启时只有一屏（页面数=1，pager 退化为单页）。
     val pageCount = if (mixedMedia) 1 else 2
@@ -193,11 +198,12 @@ fun GalleryScreen(
     var permissionGranted by remember { mutableStateOf(hasMediaPermission(context)) }
     var needSettings by remember { mutableStateOf(false) }
     var hint by remember { mutableStateOf<String?>(null) }
-    val createdFolders by viewModel.createdFolders.collectAsState()
 
     // ── 创建 / 删除文件夹弹窗 ──
     var showCreateFolder by remember { mutableStateOf(false) }
     var pendingDeleteFolder by remember { mutableStateOf<FolderEntry?>(null) }
+    // 文件夹长按菜单（隐藏 / 删除）
+    var folderMenu by remember { mutableStateOf<FolderEntry?>(null) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -286,13 +292,12 @@ fun GalleryScreen(
                                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                                     FolderList(
                                         folders = folders,
-                                        createdFolders = createdFolders,
                                         crownEvents = emptyFlow(),
                                         isRound = isRound,
                                         listState = folderListState,
                                         onOpen = { viewModel.openFolder(it.path) },
                                         onCreateFolder = { showCreateFolder = true },
-                                        onRequestDelete = { pendingDeleteFolder = it }
+                                        onLongPress = { folderMenu = it }
                                     )
                                 }
                             },
@@ -338,13 +343,12 @@ fun GalleryScreen(
                         )
                         viewMode == GalleryViewMode.FOLDER -> FolderList(
                             folders = folders,
-                            createdFolders = createdFolders,
                             crownEvents = if (pagerState.currentPage == 0) crownEvents else emptyFlow(),
                             isRound = isRound,
                             listState = folderListState,
                             onOpen = { viewModel.openFolder(it.path) },
                             onCreateFolder = { showCreateFolder = true },
-                            onRequestDelete = { pendingDeleteFolder = it }
+                            onLongPress = { folderMenu = it }
                         )
                         else -> ScalingPhotoList(
                             items = photos,
@@ -381,15 +385,80 @@ fun GalleryScreen(
                     }
                 }
 
-                // ── 视频页（第二屏）：复用同一套缩放网格，点击进播放器 ──
+                // ── 视频页（第二屏）：同样支持文件夹视图，点视频进播放器 ──
                 val videoPage: @Composable () -> Unit = {
-                    if (videoPhotos.isEmpty()) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    when {
+                        // 已打开某个视频文件夹：显示该目录的视频网格，右划返回文件夹列表
+                        viewMode == GalleryViewMode.FOLDER && openVideoFolder != null -> SwipeBackContainer(
+                            onBack = { viewModel.closeVideoFolder() },
+                            backContent = {
+                                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                                    FolderList(
+                                        folders = videoFolders,
+                                        crownEvents = emptyFlow(),
+                                        isRound = isRound,
+                                        listState = folderListState,
+                                        onOpen = { viewModel.openVideoFolder(it.path) },
+                                        onCreateFolder = { showCreateFolder = true },
+                                        onLongPress = { folderMenu = it }
+                                    )
+                                }
+                            },
+                            content = {
+                                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                                    if (videoFolderPhotos.isEmpty()) {
+                                        FolderHint("这个文件夹里已经没有视频了")
+                                    } else {
+                                        ScalingPhotoList(
+                                            items = videoFolderPhotos,
+                                            columns = gridColumns,
+                                            onColumnsChanged = { viewModel.setGridColumns(it) },
+                                            crownEvents = if (pagerState.currentPage == 1) crownEvents else emptyFlow(),
+                                            animateGifs = animateGifs,
+                                            showNames = showPhotoNames,
+                                            hasMore = false,
+                                            totalCount = videoFolderPhotos.size,
+                                            selectionMode = selectionMode,
+                                            selectedUris = selectedUris,
+                                            centerScale = isRound,
+                                            onLoadMore = {},
+                                            onPhotoClick = onVideoClick,
+                                            onRecordOrigin = { rect, painter ->
+                                                viewModel.viewerOrigin = rect
+                                                viewModel.viewerThumb = painter
+                                            },
+                                            onOpenPhoto = { uri ->
+                                                videoFolderPhotos.firstOrNull { it.uri.toString() == uri }
+                                                    ?.let(onVideoClick)
+                                            },
+                                            onLongPress = { viewModel.enterSelectionMode(it) },
+                                            onToggle = { viewModel.toggleSelected(it) },
+                                            onSelectRange = { viewModel.addSelected(it) },
+                                            onDeselectRange = { viewModel.removeSelected(it) },
+                                            onCancelSelection = { viewModel.exitSelectionMode() },
+                                            onDeleteSelected = { viewModel.deleteSelected() },
+                                            sortMode = PhotoSortMode.NONE,
+                                            videoThumb = { p, px -> viewModel.videoThumbnail(p, px) }
+                                        )
+                                    }
+                                }
+                            }
+                        )
+                        // 文件夹模式：视频文件夹列表
+                        viewMode == GalleryViewMode.FOLDER -> FolderList(
+                            folders = videoFolders,
+                            crownEvents = if (pagerState.currentPage == 1) crownEvents else emptyFlow(),
+                            isRound = isRound,
+                            listState = folderListState,
+                            onOpen = { viewModel.openVideoFolder(it.path) },
+                            onCreateFolder = { showCreateFolder = true },
+                            onLongPress = { folderMenu = it }
+                        )
+                        videoPhotos.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("没有视频", color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodyMedium)
                         }
-                    } else {
-                        ScalingPhotoList(
+                        else -> ScalingPhotoList(
                             items = videoPhotos,
                             columns = gridColumns,
                             onColumnsChanged = { viewModel.setGridColumns(it) },
@@ -469,7 +538,37 @@ fun GalleryScreen(
             )
         }
 
-        // 删除文件夹：只对应用内创建的文件夹弹出确认，系统自带目录不会进到这里
+        // 文件夹长按菜单：隐藏 / 删除（所有文件夹都可用）
+        folderMenu?.let { target ->
+            WatchDialog(
+                onDismiss = { folderMenu = null },
+                title = target.name,
+                cancelLabel = "取消",
+                onCancel = { folderMenu = null }
+            ) {
+                FolderMenuAction(
+                    icon = Icons.Filled.VisibilityOff,
+                    label = "隐藏"
+                ) {
+                    viewModel.setFolderHidden(target.path, true)
+                    // 正打开着这个文件夹就先退出，避免隐藏后停在空页
+                    if (openFolder == target.path) viewModel.closeFolder()
+                    if (openVideoFolder == target.path) viewModel.closeVideoFolder()
+                    folderMenu = null
+                }
+                Spacer(Modifier.height(6.dp))
+                FolderMenuAction(
+                    icon = Icons.Filled.Delete,
+                    label = "删除文件夹",
+                    danger = true
+                ) {
+                    folderMenu = null
+                    pendingDeleteFolder = target
+                }
+            }
+        }
+
+        // 删除文件夹：所有文件夹都可以删，内容先进最近删除，并可在设置抽屉撤销
         pendingDeleteFolder?.let { target ->
             WatchDialog(
                 onDismiss = { pendingDeleteFolder = null },
@@ -478,12 +577,15 @@ fun GalleryScreen(
                 confirmLabel = "删除",
                 onCancel = { pendingDeleteFolder = null },
                 onConfirm = {
-                    viewModel.deleteCreatedFolder(target.path)
+                    viewModel.deleteFolder(target.path, target.name)
                     pendingDeleteFolder = null
                 }
             ) {
                 Text(
-                    "确定删除文件夹「${target.name}」吗？\n只删除这个空文件夹，不会删除照片。",
+                    if (target.count == 0)
+                        "确定删除文件夹「${target.name}」吗？\n这是空文件夹，删除后可在设置抽屉「撤销删除」恢复。"
+                    else
+                        "确定删除文件夹「${target.name}」吗？\n里面的 ${target.count} 项照片/视频会移入最近删除，删除后可在设置抽屉「撤销删除」恢复。",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -1434,18 +1536,47 @@ private fun SelectionBar(
     }
 }
 
+/** 文件夹长按菜单里的一行操作（图标 + 文字，整行可点） */
+@Composable
+private fun FolderMenuAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    danger: Boolean = false,
+    onClick: () -> Unit
+) {
+    val tint = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge,
+            color = tint,
+            maxLines = 1
+        )
+    }
+}
+
 /** 文件夹列表：一条 = 一个「直接含有图片」的文件夹，点子目录会作为独立条目并列显示 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FolderList(
     folders: List<FolderEntry>,
-    createdFolders: Set<String>,
     crownEvents: Flow<Float>,
     isRound: Boolean,
     listState: LazyListState,
     onOpen: (FolderEntry) -> Unit,
     onCreateFolder: () -> Unit,
-    onRequestDelete: (FolderEntry) -> Unit
+    onLongPress: (FolderEntry) -> Unit
 ) {
     if (folders.isEmpty()) {
         // 空列表也要能创建文件夹：给一个带「+」的入口
@@ -1514,7 +1645,7 @@ private fun FolderList(
         }
         folders.forEach { folder ->
             item(key = "folder_${folder.path}") {
-                FolderRow(folder, folder.path in createdFolders, onOpen, onRequestDelete)
+                FolderRow(folder, onOpen, onLongPress)
             }
         }
     }
@@ -1524,18 +1655,19 @@ private fun FolderList(
 @Composable
 private fun FolderRow(
     folder: FolderEntry,
-    deletable: Boolean,
     onOpen: (FolderEntry) -> Unit,
-    onRequestDelete: (FolderEntry) -> Unit
+    onLongPress: (FolderEntry) -> Unit
 ) {
     val itemKey = "folder_${folder.path}"
     Surface(
         modifier = Modifier.fillMaxWidth().height(56.dp).scalingItem(itemKey)
             .combinedClickable(
                 onClick = { onOpen(folder) },
-                onLongClick = if (deletable) ({ onRequestDelete(folder) }) else null
+                // 现在所有文件夹都支持长按菜单（隐藏 / 删除）
+                onLongClick = { onLongPress(folder) }
             ),
-        shape = RoundedCornerShape(16.dp),
+        // 全圆角：半径取行高一半，两端都是半圆
+        shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceVariant
     ) {
         Row(
@@ -1573,9 +1705,10 @@ private fun FolderRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val countText = "${folder.count} ${if (folder.isVideoOnly) "个视频" else "张"}"
                 Text(
                     // 父级路径做副标题：拆出来的子目录与父目录并列时，能看出它原来在哪
-                    if (folder.parentPath.isBlank()) "${folder.count} 张" else "${folder.count} 张 · ${folder.parentPath}",
+                    if (folder.parentPath.isBlank()) countText else "$countText · ${folder.parentPath}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

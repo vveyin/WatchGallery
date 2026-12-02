@@ -317,6 +317,7 @@ private fun SettingsMain(
     val screenShape by viewModel.screenShape.collectAsState()
     val viewMode by viewModel.viewMode.collectAsState()
     val hiddenFolders by viewModel.hiddenFolders.collectAsState()
+    val folderUndo by viewModel.folderUndo.collectAsState()
     val report by viewModel.scanReport.collectAsState()
     val context = LocalContext.current
 
@@ -338,6 +339,19 @@ private fun SettingsMain(
                 onClick = onOpenTrash,
                 itemKey = "row_trash"
             )
+        }
+
+        // 撤销删除文件夹：只有刚删过文件夹才出现，平常不显示
+        folderUndo?.let { undo ->
+            item(key = "row_undo_folder") {
+                SettingButton(
+                    icon = Icons.AutoMirrored.Filled.Undo,
+                    title = "撤销删除",
+                    subtitle = "恢复文件夹「${undo.name}」",
+                    onClick = { viewModel.undoFolderDelete() },
+                    itemKey = "row_undo_folder"
+                )
+            }
         }
 
         item(key = "settings_title") {
