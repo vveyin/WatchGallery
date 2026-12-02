@@ -1668,8 +1668,7 @@ private fun FolderRow(
                 // 现在所有文件夹都支持长按菜单（隐藏 / 删除）
                 onLongClick = { onLongPress(folder) }
             ),
-        // 全圆角：半径取行高一半，两端都是半圆
-        shape = RoundedCornerShape(28.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceVariant
     ) {
         Row(
