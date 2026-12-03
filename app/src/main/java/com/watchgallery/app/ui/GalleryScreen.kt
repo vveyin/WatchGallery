@@ -667,7 +667,7 @@ fun GalleryScreen(
                 onConfirm = { name ->
                     showCreateFolder = false
                     if (viewModel.createFolder(name) == null) {
-                        hint = "文件夹已存在或名称无效"
+                        viewModel.showToast("文件夹已存在或名称无效")
                     }
                 }
             )
@@ -725,7 +725,7 @@ fun GalleryScreen(
                 onConfirm = { name ->
                     renameFolderTarget = null
                     if (!viewModel.renameCreatedFolder(target.path, name)) {
-                        hint = "重命名失败：名称无效或已存在"
+                        viewModel.showToast("重命名失败：名称无效或已存在")
                     }
                 }
             )
@@ -776,7 +776,7 @@ fun GalleryScreen(
                 onConfirm = { name ->
                     renameCollectionTarget = null
                     if (!viewModel.renameCollection(id = target.id, name = name)) {
-                        hint = "图集已存在或名称无效"
+                        viewModel.showToast("图集已存在或名称无效")
                     }
                 }
             )
@@ -794,7 +794,7 @@ fun GalleryScreen(
                     if (viewModel.createCollection(name)) {
                         viewModel.showToast("已新建图集「${name.trim()}」")
                     } else {
-                        hint = "图集已存在或名称无效"
+                        viewModel.showToast("图集已存在或名称无效")
                     }
                 }
             )
