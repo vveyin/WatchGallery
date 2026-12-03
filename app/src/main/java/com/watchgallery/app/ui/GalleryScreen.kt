@@ -696,8 +696,10 @@ fun GalleryScreen(
                         // 糊的是相册自己那张图（不是大图通道），与设置抽屉同一通道
                         channel = BlurBackdrop.Channel.GALLERY,
                         crownEvents = collectionCrown,
-                        // 详细信息弹窗开着时把表冠让给它
-                        crownEnabled = { !showCollectionDetail }
+                        // 只有抽屉真的露出来才接管表冠：收起状态下这条列表还在组合里，
+                        // 不加这个门，转一下表冠会把照片网格和它一起滚。
+                        // 详细信息弹窗开着时也让给弹窗。
+                        crownEnabled = { collectionDrawerVisible && !showCollectionDetail }
                     ) {
                         item(key = "collection_detail") {
                             OutlinedButton(
