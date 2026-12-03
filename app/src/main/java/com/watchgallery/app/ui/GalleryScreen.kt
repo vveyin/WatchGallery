@@ -185,6 +185,12 @@ fun GalleryScreen(
     LaunchedEffect(pagerState.currentPage) {
         viewModel.setCurrentPage(pagerState.currentPage)
     }
+    // 连续翻页进度（currentPage + offsetFraction）实时写给底部索引条：
+    // 手指拖到一半时索引条就跟着变，不用等翻完页
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.currentPage + pagerState.currentPageOffsetFraction }
+            .collect { viewModel.setPageProgress(it) }
+    }
     LaunchedEffect(vmPage) {
         if (pagerState.currentPage != vmPage && vmPage < pageCount) {
             pagerState.animateScrollToPage(vmPage)

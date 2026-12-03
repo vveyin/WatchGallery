@@ -563,16 +563,28 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
      */
     var viewerThumb: androidx.compose.ui.graphics.painter.Painter? = null
 
-    private val _message = MutableStateFlow<String?>(null)
-    val message: StateFlow<String?> = _message
-
     /**
-     * 删除提示：用关于页那种黑药丸 InAppToast 显示（"已删除 N 张图片"），
-     * 与 _message（底部 Snackbar）分开，避免两种提示互相顶掉。
+     * 全局提示：所有操作反馈统一走黑药丸 InAppToast（与删除提示同一个通道），
+     * 不再用 Material Snackbar / 系统 Toast，避免同一个应用里出现三种提示样式。
      */
     private val _deleteToast = MutableStateFlow<String?>(null)
     val deleteToast: StateFlow<String?> = _deleteToast
     fun clearDeleteToast() { _deleteToast.value = null }
+
+    /** 任意页面弹一条黑药丸提示 */
+    fun showToast(text: String) { _deleteToast.value = text }
+
+    /**
+     * 主界面 / 最近删除的水平翻页进度：`currentPage + currentPageOffsetFraction`。
+     * 连续值（0f..1f），底部索引条据此实时插值，而不是等翻完页才跳变。
+     */
+    private val _pageProgress = MutableStateFlow(0f)
+    val pageProgress: StateFlow<Float> = _pageProgress
+    fun setPageProgress(p: Float) {
+        if (!p.isFinite()) return
+        if (kotlin.math.abs(_pageProgress.value - p) > 0.001f) _pageProgress.value = p
+    }
+
 
     // ── 启动自动检查到的新版本 ──
     /** 冷启动联网检测到的新版本；更新页读取后立即清空，避免下次手动进入时重复展示 */
@@ -664,7 +676,8 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     fun restoreTrash(photo: Photo) {
         viewModelScope.launch {
             val result = trashRepo.restore(photo, _restoreKeepOriginalDate.value)
-            _message.value = if (result != null) "已恢复到原目录" else "恢复失败"
+            _deleteToast.value = if (result != null)
+                "已恢复${if (photo.isVideo) "视频" else "图片"}到原目录" else "恢复失败"
             if (result != null) {
                 // 软删除项：原图从未删，取消隐藏即可让它原样回到相册（id/uri/日期全保留）
                 if (result.wasSoftDelete && result.originalUri.isNotBlank()) {
@@ -681,7 +694,8 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         if (photos.isEmpty()) return
         viewModelScope.launch {
             val result = trashRepo.restoreBatch(photos, _restoreKeepOriginalDate.value)
-            _message.value = if (result.count > 0) "已恢复 ${result.count} 张到原目录" else "恢复失败"
+            _deleteToast.value = if (result.count > 0)
+                "已恢复${resultText(result.count, photos)}到原目录" else "恢复失败"
             if (result.count > 0) {
                 if (result.unhideUris.isNotEmpty()) {
                     setHiddenPhotoUris(_hiddenPhotoUris.value - result.unhideUris.toSet())
@@ -733,7 +747,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         if (photos.isEmpty()) return
         viewModelScope.launch {
             val n = trashRepo.deleteForever(photos)
-            _message.value = "已彻底删除 $n 张"
+            _deleteToast.value = "已彻底删除${resultText(n, photos)}"
             refreshTrash()
         }
     }
@@ -847,12 +861,14 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             else {
                 pendingForeverPhotos = emptyList()
                 pendingForeverMode = false
-                _message.value = "已取消删除"
+                _deleteToast.value = "已取消删除"
             }
             return
         }
         val priv = pendingPrivate
         val total = pendingCount
+        // 先留下待删集合：提示文案要按图片/视频构成来写（不能一概说「张图片」）
+        val deleted = pendingAll
         pendingPrivate = emptyList()
         pendingAll = emptyList()
         val backupNames = pendingTrashNames
@@ -870,7 +886,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             // 系统已经真删掉 MediaStore 里的照片，这里只需清理私有原文件；
             // 备份留在回收站，随时可恢复。
             repo.deletePrivatePhotos(priv)
-            _deleteToast.value = "已删除 $total 张图片"
+            _deleteToast.value = "已删除${resultText(total, deleted)}"
             finishFolderUndo(backupNames)
             exitSelectionMode()
             refreshTrash()
@@ -913,7 +929,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             val ok = repo.deletePhotos(targets)
             if (ok > 0) {
                 // 真删成功：备份留在回收站
-                _deleteToast.value = "已删除 $ok 张图片"
+                _deleteToast.value = "已删除${resultText(ok, targets)}"
                 finishFolderUndo(pendingTrashNames)
             } else {
                 // 一张都没删掉：回滚备份，提示失败
@@ -1027,7 +1043,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _isLoading.value = true
             val ok = repo.importFromUris(uris)
-            _message.value = if (ok > 0) "已导入 $ok 张照片" else "导入失败"
+            _deleteToast.value = if (ok > 0) "已导入 $ok 张照片" else "导入失败"
             val result = repo.scan()
             _allPhotos.value = result.photos
             _visibleCount.value = pageSize
@@ -1087,7 +1103,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
                 val name = "WatchGallery_${System.currentTimeMillis()}.png"
                 val uri = ImageSaver.saveToGallery(getApplication(), bmp, name)
-                _message.value = if (uri != null) "已保存到相册" else "保存失败"
+                _deleteToast.value = if (uri != null) "已保存到相册" else "保存失败"
                 if (uri != null) {
                     // 新照片已经写进 MediaStore，重新扫描一次，
                     // 这样退回列表页时立刻能看到刚保存的这张
@@ -1095,13 +1111,12 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 onDone(uri != null)
             } catch (e: Exception) {
-                _message.value = "保存失败：${e.message}"
+                _deleteToast.value = "保存失败：${e.message}"
                 onDone(false)
             }
         }
     }
 
-    fun clearMessage() { _message.value = null }
 
     /**
      * 重命名：成功 → 刷新列表；需要系统授权 → 把 IntentSender 交给界面去拉起。
@@ -1114,7 +1129,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             when (val r = repo.rename(photo, newName)) {
                 is com.watchgallery.app.data.RenameOutcome.Ok -> {
-                    _message.value = "已重命名为 $newName"
+                    _deleteToast.value = "已重命名为 $newName"
                     refresh()
                     onResult(true, null)
                 }
@@ -1122,7 +1137,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                     onResult(false, r.sender)
                 }
                 else -> {
-                    _message.value = "重命名失败（系统不允许修改这张照片）"
+                    _deleteToast.value = "重命名失败（系统不允许修改这张照片）"
                     onResult(false, null)
                 }
             }
@@ -1143,3 +1158,25 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 }
+
+/**
+ * 媒体构成文案：「3 张图片」「2 个视频」「2 张图片、1 个视频」。
+ * 图片论「张」、视频论「个」，混合时两段都写，避免删除视频却提示「已删除 N 张图片」。
+ */
+private fun mediaCountText(list: List<Photo>): String {
+    val img = list.count { !it.isVideo }
+    val vid = list.count { it.isVideo }
+    return when {
+        img > 0 && vid > 0 -> "$img 张图片、$vid 个视频"
+        vid > 0 -> "$vid 个视频"
+        img > 0 -> "$img 张图片"
+        else -> "0 项"
+    }
+}
+
+/**
+ * 删除/恢复结果文案：全部成功时按真实构成写（图片几张、视频几个）；
+ * 部分失败时数量对不上构成，退回中性的「N 项」。
+ */
+private fun resultText(done: Int, list: List<Photo>): String =
+    if (done == list.size) mediaCountText(list) else "$done 项"

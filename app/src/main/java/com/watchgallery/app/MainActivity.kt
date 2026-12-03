@@ -79,20 +79,10 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val themeMode by viewModel.themeMode.collectAsState()
-            val message by viewModel.message.collectAsState()
             val deleteToast by viewModel.deleteToast.collectAsState()
-            val snackbarHostState = remember { SnackbarHostState() }
-            val scope = rememberCoroutineScope()
             var showCrashReport by remember { mutableStateOf(crashedLastTime) }
 
-            LaunchedEffect(message) {
-                message?.let {
-                    scope.launch { snackbarHostState.showSnackbar(it) }
-                    viewModel.clearMessage()
-                }
-            }
-
-            // 删除提示：和关于页长按 0o0.site 同款黑药丸 toast，1.6 秒后自动消失
+            // 统一提示：删除/恢复/保存/导入等全部走同一个黑药丸 InAppToast，1.6 秒后自动消失
             LaunchedEffect(deleteToast) {
                 if (deleteToast != null) {
                     delay(1600)
@@ -118,7 +108,7 @@ class MainActivity : ComponentActivity() {
                     )
                 } else {
                     AppNavigation(
-                        viewModel, snackbarHostState,
+                        viewModel,
                         onCrownPrefsChanged = { applyCrownPrefs() }
                     )
                 }
@@ -260,10 +250,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun AppNavigation(
     viewModel: GalleryViewModel,
-    snackbarHostState: SnackbarHostState,
     onCrownPrefsChanged: () -> Unit
 ) {
-    // 删除「已删除 N 张图片」黑药丸提示（在 setContent 里定时清除）
+    // 统一的黑药丸提示（清除定时在 setContent 里）
     val deleteToast by viewModel.deleteToast.collectAsState()
     // 导航栈：栈底 Gallery，push 进入 Viewer/Editor/Update，pop 返回。
     // 设置不再是栈中一页，而是常驻抽屉（SettingsDrawer），盖在主界面之上，用垂直手势升降。
@@ -302,7 +291,7 @@ private fun AppNavigation(
     val blurBackdrop by viewModel.blurBackdrop.collectAsState()
     val animateGifs by viewModel.animateGifs.collectAsState()
     val mixedMedia by viewModel.mixedMedia.collectAsState()
-    val currentPage by viewModel.currentPage.collectAsState()
+    val pageProgress by viewModel.pageProgress.collectAsState()
     // 打开大图时点击的那张缩略图位置 + 已解码的缩略图本身，供大图页做「从缩略图展开」的入场动画
     var viewerOrigin by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var viewerThumb by remember {
@@ -752,7 +741,7 @@ private fun AppNavigation(
             blurEnabled = blurBackdrop,
             coverProgress = drawerCover,
             pageCount = if (mixedMedia) 1 else 2,
-            currentPage = currentPage,
+            pageProgress = pageProgress,
             onOpened = { settingsOpen = true },
             onClosed = { settingsOpen = false }
         ) {
@@ -832,8 +821,6 @@ private fun AppNavigation(
                 )
             }
         }
-
-        SnackbarHost(snackbarHostState, Modifier.align(Alignment.BottomCenter))
 
         // 删除「已删除 N 张图片」黑药丸提示：关于页同款，位置略高于底部避开弧边
         InAppToast(

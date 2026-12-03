@@ -266,7 +266,10 @@ fun SettingsScreen(
                         crownEvents = crownEvents
                     )
                     SubPage.About -> AboutPage(crownEvents = crownEvents)
-                    SubPage.Log -> LogViewerPage(crownEvents = crownEvents)
+                    SubPage.Log -> LogViewerPage(
+                        crownEvents = crownEvents,
+                        onToast = { viewModel.showToast(it) }
+                    )
                     SubPage.Main -> {}
                 }
             }
@@ -465,15 +468,11 @@ private fun SettingsMain(
                                     android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION
                                 ))
                             }.onFailure {
-                                Toast.makeText(context, "无法打开权限设置页", Toast.LENGTH_SHORT).show()
+                                viewModel.showToast("无法打开权限设置页")
                             }
                         }
                     } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        Toast.makeText(
-                            context,
-                            "Android 10 不支持应用内删除，请使用系统删除",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        viewModel.showToast("Android 10 不支持应用内删除，请使用系统删除")
                     } else {
                         // Android 9 及以下：请求 WRITE_EXTERNAL_STORAGE
                         writePermLauncher.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -1114,7 +1113,7 @@ private fun AboutPage(crownEvents: Flow<Float>) {
                     index = urlIdx,
                     color = linkColor,
                     fontWeight = FontWeight.SemiBold,
-                    onClick = { openUrl(context, "https://0o0.site") },
+                    onClick = { if (!openUrl(context, "https://0o0.site")) toast = "没有可用的浏览器" },
                     onLongClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         cm.setPrimaryClip(ClipData.newPlainText("0o0.site", "0o0.site"))
@@ -1280,16 +1279,13 @@ private fun AboutText(
 }
 
 
-private fun openUrl(context: Context, url: String) {
+private fun openUrl(context: Context, url: String): Boolean =
     runCatching {
         context.startActivity(
             Intent(Intent.ACTION_VIEW, Uri.parse(url))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
-    }.onFailure {
-        Toast.makeText(context, "没有可用的浏览器", Toast.LENGTH_SHORT).show()
-    }
-}
+    }.isSuccess
 
 /**
  * Material3 标准全圆角按钮（Wear OS pill 风格）：满宽。
@@ -1578,7 +1574,7 @@ private fun DiagLine(label: String, value: String) {
  * 只展示日志 + 复制/清除，**不提示崩溃**（与启动时的崩溃报告页区分）。
  */
 @Composable
-private fun LogViewerPage(crownEvents: Flow<Float>) {
+private fun LogViewerPage(crownEvents: Flow<Float>, onToast: (String) -> Unit) {
     val context = LocalContext.current
     var logText by remember { mutableStateOf(CrashLogger.read(context)) }
 
@@ -1599,7 +1595,7 @@ private fun LogViewerPage(crownEvents: Flow<Float>) {
                         onClick = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(ClipData.newPlainText("WatchGallery 日志", logText))
-                            Toast.makeText(context, "日志已复制到剪贴板", Toast.LENGTH_SHORT).show()
+                            onToast("日志已复制到剪贴板")
                         },
                         modifier = Modifier.weight(1f).height(40.dp)
                     ) {
@@ -1611,7 +1607,7 @@ private fun LogViewerPage(crownEvents: Flow<Float>) {
                         onClick = {
                             CrashLogger.clear(context)
                             logText = CrashLogger.read(context)
-                            Toast.makeText(context, "日志已清除", Toast.LENGTH_SHORT).show()
+                            onToast("日志已清除")
                         },
                         modifier = Modifier.height(40.dp)
                     ) {

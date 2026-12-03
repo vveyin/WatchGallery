@@ -245,15 +245,17 @@ fun TrashScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        // 连续进度：左右拖动时两段实时渐变，不是翻完页才跳
+                        val progress = pagerState.currentPage + pagerState.currentPageOffsetFraction
                         repeat(2) { i ->
-                            val active = i == pagerState.currentPage
+                            val near = (1f - kotlin.math.abs(progress - i)).coerceIn(0f, 1f)
                             Box(
                                 Modifier
-                                    .width(if (active) 20.dp else 8.dp)
+                                    .width((8f + 12f * near).dp)
                                     .height(3.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        Color.White.copy(alpha = if (active) 0.85f else 0.4f)
+                                        Color.White.copy(alpha = 0.4f + 0.45f * near)
                                     )
                             )
                         }

@@ -56,7 +56,8 @@ fun SettingsDrawer(
     coverProgress: () -> Float = { 1f },
     /** 底部索引条：主界面屏数（1 = 图片视频合并，只画一条线；2 = 图片/视频两屏画两段） */
     pageCount: Int = 1,
-    currentPage: Int = 0,
+    /** 连续翻页进度：currentPage + currentPageOffsetFraction，索引条据此实时插值 */
+    pageProgress: Float = 0f,
     content: @Composable () -> Unit
 ) {
     val density = LocalDensity.current
@@ -121,7 +122,7 @@ fun SettingsDrawer(
             ) {
                 PageIndicator(
                     pageCount = pageCount,
-                    currentPage = currentPage,
+                    progress = pageProgress,
                     modifier = Modifier.padding(bottom = 12.dp)
                 )
             }
@@ -202,14 +203,15 @@ private fun GrabLine(modifier: Modifier = Modifier) {
 /**
  * 主界面底部索引条：替代原来那条白色细线，同时仍是上滑打开设置的把手区域。
  *
- * - 两屏（图片 / 视频）：画两段半透明短条，当前屏那段更亮更长，像相册的页码指示；
+ * - 两屏（图片 / 视频）：画两段半透明短条。宽度与亮度按**连续翻页进度**插值，
+ *   手指拖动时两段实时渐变（像手机相册的页码条），不是等翻完页才跳变；
  * - 单屏（图片视频共同展示）：退化为原来的一条细线。
  * 位置本身不会被点击切页（切页靠左右滑），只是视觉指示 + 上滑手势区。
  */
 @Composable
 private fun PageIndicator(
     pageCount: Int,
-    currentPage: Int,
+    progress: Float,
     modifier: Modifier = Modifier
 ) {
     if (pageCount <= 1) {
@@ -222,13 +224,14 @@ private fun PageIndicator(
         verticalAlignment = Alignment.CenterVertically
     ) {
         repeat(pageCount) { i ->
-            val active = i == currentPage
+            // 1 = 完全停在当前页；0 = 完全离开。相邻两页随滑动连续过渡
+            val near = (1f - kotlin.math.abs(progress - i)).coerceIn(0f, 1f)
             Box(
                 Modifier
-                    .width(if (active) 20.dp else 8.dp)
+                    .width((8f + 12f * near).dp)
                     .height(3.dp)
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = if (active) 0.85f else 0.4f))
+                    .background(Color.White.copy(alpha = 0.4f + 0.45f * near))
             )
         }
     }

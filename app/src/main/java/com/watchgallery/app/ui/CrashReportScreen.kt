@@ -37,6 +37,16 @@ fun CrashReportScreen(
     val context = LocalContext.current
     var logText by remember { mutableStateOf(CrashLogger.read(context)) }
 
+    // 应用内黑药丸提示（与主界面同款）：崩溃页独立渲染，没有全局 toast 宿主
+    var toast by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(toast) {
+        if (toast != null) {
+            kotlinx.coroutines.delay(1600)
+            toast = null
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
     RoundSafeArea(isRound = isRound) {
         ScalingScrollColumn(crownEvents = crownEvents) {
             item(key = "crash_title") {
@@ -61,7 +71,7 @@ fun CrashReportScreen(
                     Column {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Button(
-                                onClick = { copyLog(context, logText) },
+                                onClick = { copyLog(context, logText); toast = "日志已复制到剪贴板" },
                                 modifier = Modifier.weight(1f).height(38.dp)
                             ) {
                                 Icon(Icons.Filled.ContentCopy, null, modifier = Modifier.size(16.dp))
@@ -72,7 +82,7 @@ fun CrashReportScreen(
                                 onClick = {
                                     CrashLogger.clear(context)
                                     logText = CrashLogger.read(context)
-                                    Toast.makeText(context, "日志已清除", Toast.LENGTH_SHORT).show()
+                                    toast = "日志已清除"
                                 },
                                 modifier = Modifier.height(38.dp)
                             ) {
@@ -115,10 +125,15 @@ fun CrashReportScreen(
             }
         }
     }
+        // 与主界面同款黑药丸提示，位置略高于底部弧边
+        InAppToast(
+            message = toast,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 42.dp)
+        )
+    }
 }
 
 private fun copyLog(context: Context, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     cm.setPrimaryClip(ClipData.newPlainText("WatchGallery 崩溃日志", text))
-    Toast.makeText(context, "日志已复制到剪贴板", Toast.LENGTH_SHORT).show()
 }
