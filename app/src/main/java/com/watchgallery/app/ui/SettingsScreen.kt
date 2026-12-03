@@ -324,6 +324,8 @@ private fun SettingsMain(
     val viewMode by viewModel.viewMode.collectAsState()
     val hiddenFolders by viewModel.hiddenFolders.collectAsState()
     val folderUndo by viewModel.folderUndo.collectAsState()
+    val collectionUndo by viewModel.collectionUndo.collectAsState()
+    val homePage by viewModel.homePage.collectAsState()
     val report by viewModel.scanReport.collectAsState()
     val context = LocalContext.current
 
@@ -370,6 +372,19 @@ private fun SettingsMain(
                     subtitle = "恢复文件夹「${undo.name}」",
                     onClick = { viewModel.undoFolderDelete() },
                     itemKey = "row_undo_folder"
+                )
+            }
+        }
+
+        // 撤销删除图集：和文件夹一样，只有刚删过才出现（图集只是篮子，照片没受影响）
+        collectionUndo?.let { undo ->
+            item(key = "row_undo_collection") {
+                SettingButton(
+                    icon = Icons.AutoMirrored.Filled.Undo,
+                    title = "撤销删除",
+                    subtitle = "恢复图集「${undo.name}」",
+                    onClick = { viewModel.undoCollectionDelete() },
+                    itemKey = "row_undo_collection"
                 )
             }
         }
@@ -504,6 +519,18 @@ private fun SettingsMain(
                 itemKey = "row_mode"
             )
         }
+        item(key = "row_home") {
+            SettingButton(
+                icon = if (homePage == GalleryViewModel.HomePage.COLLECTIONS) Icons.Filled.Collections
+                else Icons.Filled.PhotoLibrary,
+                title = "主页设置",
+                subtitle = if (homePage == GalleryViewModel.HomePage.COLLECTIONS)
+                    "图集 · 打开应用先显示图集"
+                else "图片列表 · 打开应用先显示图片",
+                onClick = { viewModel.toggleHomePage() },
+                itemKey = "row_home"
+            )
+        }
         item(key = "row_hidden") {
             SettingButton(
                 icon = Icons.Filled.VisibilityOff,
@@ -562,7 +589,7 @@ private fun SettingsMain(
                 icon = Icons.Filled.Movie,
                 title = "图片与视频共同展示",
                 subtitle = if (mixedMedia) "开 · 图片和视频合并为一个列表，按时间排序"
-                else "关 · 图片第一屏、视频第二屏，底部索引条切换",
+                else "关 · 图集、图片、视频三屏，底部索引条切换",
                 onClick = { viewModel.setMixedMedia(!mixedMedia) },
                 itemKey = "row_mixed"
             )
@@ -1403,6 +1430,7 @@ private fun HiddenFoldersSettings(
 ) {
     val folders by viewModel.allFolders.collectAsState()
     val hidden by viewModel.hiddenFolders.collectAsState()
+    val collections by viewModel.collections.collectAsState()
 
     ScalingScrollColumn(crownEvents = crownEvents) {
         item(key = "hidden_title") {
@@ -1471,6 +1499,59 @@ private fun HiddenFoldersSettings(
                         }
                         Icon(
                             if (isHidden) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // ── 已隐藏的图集：和文件夹一样，隐藏后要能在这里恢复 ──
+        val hiddenCollections = collections.filter { it.hidden }
+        if (hiddenCollections.isNotEmpty()) {
+            item(key = "hidden_col_title") {
+                Box(
+                    Modifier.fillMaxWidth().height(30.dp).settingItem("hidden_col_title", scale = false),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "已隐藏的图集",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            hiddenCollections.forEach { c ->
+                item(key = "hidden_col_${c.id}") {
+                    val mk = "hidden_col_${c.id}"
+                    Button(
+                        onClick = { viewModel.setCollectionHidden(c.id, false) },
+                        modifier = Modifier.fillMaxWidth().height(48.dp).settingItem(mk),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.error
+                        ),
+                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.error),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.VisibilityOff,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(c.name, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                            Text(
+                                "已隐藏 · 点一下恢复显示",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                        Icon(
+                            Icons.Filled.CheckCircle,
                             contentDescription = null,
                             modifier = Modifier.size(17.dp)
                         )

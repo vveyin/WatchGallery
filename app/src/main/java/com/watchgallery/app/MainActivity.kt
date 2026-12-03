@@ -743,7 +743,8 @@ private fun AppNavigation(
             enabled = !settingsOpen && current is Screen.Gallery && !selectionMode,
             blurEnabled = blurBackdrop,
             coverProgress = drawerCover,
-            pageCount = if (mixedMedia) 1 else 2,
+            // 三屏：图集 / 图片 / 视频；共同展示时是图集 / 图片（含视频）两屏
+            pageCount = if (mixedMedia) 2 else 3,
             pageProgress = pageProgressProvider,
             onOpened = { settingsOpen = true },
             onClosed = { settingsOpen = false }

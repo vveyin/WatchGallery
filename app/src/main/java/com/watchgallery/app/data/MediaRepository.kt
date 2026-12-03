@@ -176,6 +176,32 @@ class MediaRepository(private val context: Context) {
         }
     }
 
+    /**
+     * 重命名应用内创建的目录（best-effort），返回新的相对路径。
+     *
+     * 目录本身在 scoped storage 下可能改不动（ROM 拒绝），此时条目记录仍然会改名 ——
+     * 用户看到的是「文件夹换了名字，照片按新路径找不到就暂时消失」，比直接报错更糟，
+     * 所以这里只有在旧目录不存在（从来没建成过，纯记录型空文件夹）或改成功时才返回新路径。
+     */
+    fun renameUserFolderDir(path: String, newName: String): String? {
+        val safe = newName.trim().replace('/', '_').replace('\\', '_').trim('.')
+        if (safe.isBlank()) return null
+        val parent = path.substringBeforeLast('/', "")
+        val newRel = if (parent.isBlank()) safe else "$parent/$safe"
+        if (newRel == path) return path
+        val oldDir = File(Environment.getExternalStorageDirectory(), path)
+        val newDir = File(Environment.getExternalStorageDirectory(), newRel)
+        if (newDir.exists()) return null
+        return if (!oldDir.exists()) {
+            // 记录型空文件夹：目录从没建成，只改记录
+            newRel
+        } else if (oldDir.renameTo(newDir)) {
+            newRel
+        } else {
+            null
+        }
+    }
+
     suspend fun scan(): ScanResult = withContext(Dispatchers.IO) {
         val errors = mutableListOf<String>()
         val collected = LinkedHashMap<String, Photo>()

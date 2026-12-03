@@ -9,9 +9,12 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.watchgallery.app.data.Album
+import com.watchgallery.app.data.CollectionEntry
+import com.watchgallery.app.data.CollectionStore
 import com.watchgallery.app.data.CrownMode
 import com.watchgallery.app.data.CrownPrefs
 import com.watchgallery.app.data.FolderEntry
+import com.watchgallery.app.data.MediaCollection
 import com.watchgallery.app.data.MediaRepository
 import com.watchgallery.app.data.Photo
 import com.watchgallery.app.data.ScreenShape
@@ -162,6 +165,32 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     /** 某个文件夹是否是应用内创建的（可删除） */
     fun isCreatedFolder(path: String): Boolean = path in _createdFolders.value
 
+    /**
+     * 重命名应用内创建的文件夹：目录改名 + 记录改名（隐藏记录、当前打开状态一并跟着走）。
+     * 只允许改应用自己建的目录 —— 系统目录里可能混着别的应用放的文件。
+     */
+    fun renameCreatedFolder(path: String, newName: String): Boolean {
+        if (path !in _createdFolders.value) return false
+        val newPath = repo.renameUserFolderDir(path, newName) ?: return false
+        if (newPath == path) return true
+        if (newPath in _createdFolders.value) return false
+        if (allFolders.value.any { it.path == newPath }) return false
+
+        val created = _createdFolders.value - path + newPath
+        _createdFolders.value = created
+        prefs.edit().putStringSet("created_folders", HashSet(created)).apply()
+
+        if (path in _hiddenFolders.value) {
+            val hidden = _hiddenFolders.value - path + newPath
+            _hiddenFolders.value = hidden
+            prefs.edit().putStringSet("hidden_folders", HashSet(hidden)).apply()
+        }
+        if (_openFolder.value == path) _openFolder.value = newPath
+        if (_openVideoFolder.value == path) _openVideoFolder.value = newPath
+        refresh()
+        return true
+    }
+
     // ── 删除文件夹 + 撤销 ──
 
     /**
@@ -254,8 +283,8 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * 图片与视频共同展示开关（默认关）。
-     * 关：图片、视频分两屏显示，底部索引条切换；
-     * 开：图片视频合并成一条列表，按时间顺序平铺（单屏，无索引条）。
+     * 关：图集、图片、视频三屏显示，底部索引条切换；
+     * 开：图集、图片+视频两屏（图片视频合并成一条按时间排序的列表）。
      */
     private val _mixedMedia = MutableStateFlow(prefs.getBoolean("mixed_media", false))
     val mixedMedia: StateFlow<Boolean> = _mixedMedia
@@ -266,16 +295,167 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putBoolean("mixed_media", on).apply()
         // 切换后列表内容变了，重置分页与当前屏，避免停在一个越界的位置
         _visibleCount.value = pageSize
-        if (on) _currentPage.value = 0   // 合并成单屏后回到图片页
+        // 合并后只剩「图集 / 图片」两屏：原来停在视频屏（2）的收回到图片屏（1）
+        if (on && _currentPage.value > 1) _currentPage.value = PAGE_IMAGES
     }
 
-    /** 主界面当前屏：0 = 图片，1 = 视频（共同展示开启时恒为 0、只有一屏） */
-    private val _currentPage = MutableStateFlow(0)
+    // ── 主页设置：打开应用先显示图集还是图片列表 ──
+    /** 主界面页序固定为：0 = 图集，1 = 图片，2 = 视频（共同展示时只有 0、1 两页） */
+    enum class HomePage { COLLECTIONS, PHOTOS }
+
+    val PAGE_COLLECTIONS = 0
+    val PAGE_IMAGES = 1
+    val PAGE_VIDEOS = 2
+
+    private val _homePage = MutableStateFlow(
+        if (prefs.getString("home_page", "photos") == "collections") HomePage.COLLECTIONS
+        else HomePage.PHOTOS
+    )
+    val homePage: StateFlow<HomePage> = _homePage
+
+    fun setHomePage(page: HomePage) {
+        if (_homePage.value == page) return
+        _homePage.value = page
+        prefs.edit().putString("home_page", if (page == HomePage.COLLECTIONS) "collections" else "photos")
+            .apply()
+    }
+
+    fun toggleHomePage() {
+        setHomePage(
+            if (_homePage.value == HomePage.COLLECTIONS) HomePage.PHOTOS else HomePage.COLLECTIONS
+        )
+    }
+
+    /** 启动时停在第几屏 */
+    val startPage: Int
+        get() = if (_homePage.value == HomePage.COLLECTIONS) PAGE_COLLECTIONS else PAGE_IMAGES
+
+    /** 主界面当前屏：0 = 图集，1 = 图片，2 = 视频（共同展示时只有 0、1） */
+    private val _currentPage = MutableStateFlow(startPage)
     val currentPage: StateFlow<Int> = _currentPage
 
     fun setCurrentPage(page: Int) {
-        val p = page.coerceIn(0, 1)
+        val p = page.coerceIn(PAGE_COLLECTIONS, PAGE_VIDEOS)
         if (_currentPage.value != p) _currentPage.value = p
+    }
+
+    // ─────────────────────────── 图集 ───────────────────────────
+
+    private val collectionStore = CollectionStore(app)
+
+    /** 全部图集（含被隐藏的）；列表页再按 hidden 过滤 */
+    private val _collections = MutableStateFlow(collectionStore.load())
+    val collections: StateFlow<List<MediaCollection>> = _collections
+
+    private fun updateCollections(next: List<MediaCollection>) {
+        _collections.value = next
+        collectionStore.save(next)
+    }
+
+    /** 当前打开的图集（图集详情页） */
+    private val _openCollection = MutableStateFlow<String?>(null)
+    val openCollection: StateFlow<String?> = _openCollection
+
+    fun openCollection(id: String) {
+        _openCollection.value = id
+    }
+
+    fun closeCollection() {
+        _openCollection.value = null
+    }
+
+    /** 当前打开的图集名（详情页标题用） */
+    val openCollectionName: StateFlow<String> =
+        combine(_collections, _openCollection) { cols, id ->
+            cols.firstOrNull { it.id == id }?.name ?: "图集"
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, "图集")
+
+    fun createCollection(name: String): Boolean {
+        val n = name.trim()
+        if (n.isBlank()) return false
+        if (_collections.value.any { it.name == n }) return false
+        val now = System.currentTimeMillis()
+        val c = MediaCollection(
+            id = "c$now" + (0..999).random(),
+            name = n,
+            createdAt = now
+        )
+        updateCollections(_collections.value + c)
+        return true
+    }
+
+    fun renameCollection(id: String, name: String): Boolean {
+        val n = name.trim()
+        if (n.isBlank()) return false
+        if (_collections.value.any { it.id != id && it.name == n }) return false
+        val cur = _collections.value.firstOrNull { it.id == id } ?: return false
+        if (cur.name == n) return true
+        updateCollections(_collections.value.map { if (it.id == id) it.copy(name = n) else it })
+        return true
+    }
+
+    fun setCollectionHidden(id: String, hidden: Boolean) {
+        val cur = _collections.value.firstOrNull { it.id == id } ?: return
+        if (cur.hidden == hidden) return
+        updateCollections(_collections.value.map { if (it.id == id) it.copy(hidden = hidden) else it })
+        if (hidden && _openCollection.value == id) _openCollection.value = null
+    }
+
+    fun toggleCollectionHidden(id: String) {
+        val cur = _collections.value.firstOrNull { it.id == id } ?: return
+        setCollectionHidden(id, !cur.hidden)
+    }
+
+    /** 把一张照片加进图集；已经在里面返回 false */
+    fun addToCollection(id: String, photo: Photo): Boolean {
+        val cur = _collections.value.firstOrNull { it.id == id } ?: return false
+        val uri = photo.uri.toString()
+        if (uri in cur.uris) return false
+        updateCollections(
+            _collections.value.map { if (it.id == id) it.copy(uris = it.uris + uri) else it }
+        )
+        return true
+    }
+
+    fun removeFromCollection(id: String, photo: Photo) {
+        val cur = _collections.value.firstOrNull { it.id == id } ?: return
+        val uri = photo.uri.toString()
+        if (uri !in cur.uris) return
+        updateCollections(
+            _collections.value.map { if (it.id == id) it.copy(uris = it.uris - uri) else it }
+        )
+    }
+
+    /** 这张照片所在的图集（「选择图集」页里标「已加入」用） */
+    fun collectionsContaining(photo: Photo): Set<String> {
+        val uri = photo.uri.toString()
+        return _collections.value.filter { uri in it.uris }.map { it.id }.toSet()
+    }
+
+    /**
+     * 删除图集 = 只删这个篮子，**里面的照片一张都不动**。
+     * 删下来的整个图集对象暂存起来，抽屉里的「撤销删除」可以原样放回去。
+     */
+    private val _collectionUndo = MutableStateFlow<MediaCollection?>(null)
+    val collectionUndo: StateFlow<MediaCollection?> = _collectionUndo
+
+    fun deleteCollection(id: String) {
+        val target = _collections.value.firstOrNull { it.id == id } ?: return
+        updateCollections(_collections.value.filter { it.id != id })
+        if (_openCollection.value == id) _openCollection.value = null
+        _collectionUndo.value = target
+        _deleteToast.value = "已删除图集「${target.name}」，照片未删除，可在设置抽屉撤销"
+    }
+
+    fun undoCollectionDelete() {
+        val target = _collectionUndo.value ?: return
+        _collectionUndo.value = null
+        if (_collections.value.none { it.id == target.id }) {
+            updateCollections(_collections.value + target)
+            _deleteToast.value = "已撤销删除，图集「${target.name}」已恢复"
+        } else {
+            _deleteToast.value = "图集「${target.name}」已存在"
+        }
     }
 
     /**
@@ -315,10 +495,41 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             if (source.size <= count) source else source.take(count)
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    /**
+     * 图集列表页的数据：过滤掉隐藏的，按创建时间倒序；
+     * 成员按当前可见照片过滤（照片被删掉后不再计数，也不会拿一张不存在的图当封面）。
+     */
+    val collectionEntries: StateFlow<List<CollectionEntry>> =
+        combine(_collections, visiblePhotos) { cols, photos ->
+            val byUri = photos.associateBy { it.uri.toString() }
+            cols.filter { !it.hidden }
+                .sortedByDescending { it.createdAt }
+                .map { c ->
+                    val members = c.uris.mapNotNull { byUri[it] }
+                    CollectionEntry(
+                        id = c.id,
+                        name = c.name,
+                        count = members.size,
+                        cover = members.maxByOrNull { it.dateAdded },
+                        createdAt = c.createdAt
+                    )
+                }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     /** 视频屏列表（只有视频，全量；视频通常远少于图片，无需分页） */
     val videoPhotos: StateFlow<List<Photo>> =
         visiblePhotos.map { list -> list.filter { it.isVideo } }
             .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** 当前打开的图集里的照片（同样按可见照片过滤） */
+    val collectionPhotos: StateFlow<List<Photo>> =
+        combine(visiblePhotos, _collections, _openCollection) { photos, cols, id ->
+            if (id == null) emptyList()
+            else {
+                val uris = cols.firstOrNull { it.id == id }?.uris ?: emptySet()
+                photos.filter { it.uri.toString() in uris }
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /** 主屏照片总数（图片，或共同展示时的图片+视频） */
     val totalCountFlow: StateFlow<Int> =

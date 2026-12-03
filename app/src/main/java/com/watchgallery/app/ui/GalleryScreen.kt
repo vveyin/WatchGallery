@@ -88,6 +88,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import coil.compose.rememberAsyncImagePainter
+import com.watchgallery.app.data.CollectionEntry
 import com.watchgallery.app.data.FolderEntry
 import com.watchgallery.app.data.Photo
 import com.watchgallery.app.theme.AppColors
@@ -183,9 +184,18 @@ fun GalleryScreen(
     val videoFolderPhotos by viewModel.videoFolderPhotos.collectAsState()
     val hiddenFolderPaths by viewModel.hiddenFolders.collectAsState()
 
-    // 两屏：0 = 图片，1 = 视频。共同展示开启时只有一屏（页面数=1，pager 退化为单页）。
-    val pageCount = if (mixedMedia) 1 else 2
-    val pagerState = rememberPagerState(pageCount = { pageCount })
+    // ── 图集：一屏独立的「篮子」列表，成员只是照片 uri，不动文件路径 ──
+    val collectionEntries by viewModel.collectionEntries.collectAsState()
+    val openCollectionId by viewModel.openCollection.collectAsState()
+    val collectionPhotos by viewModel.collectionPhotos.collectAsState()
+
+    // 三屏：0 = 图集，1 = 图片，2 = 视频。共同展示开启时只有前两屏（图片里已含视频）。
+    // 初始停在「主页设置」选的那一屏：选图集就从图集开始，选图片列表就从图片开始。
+    val pageCount = if (mixedMedia) 2 else 3
+    val pagerState = rememberPagerState(
+        initialPage = viewModel.startPage,
+        pageCount = { pageCount }
+    )
     // 索引条与 pager 双向同步：pager 滑动 → 写回 ViewModel（供底部索引条读），
     // ViewModel 被外部改（如开关切换）→ 让 pager 跟到对应页。
     LaunchedEffect(pagerState.currentPage) {
@@ -219,12 +229,10 @@ fun GalleryScreen(
             .toInt().coerceAtLeast(96)
     }
     LaunchedEffect(pagerState.currentPage, mixedMedia, photos, videoPhotos, prefetchCellPx) {
-        if (mixedMedia) return@LaunchedEffect
-        // 当前这一屏首屏也顺手预热（冷启动直接落在视频页时同样受益）
-        val current = if (pagerState.currentPage == 0) photos else videoPhotos
-        val other = if (pagerState.currentPage == 0) videoPhotos else photos
-        viewModel.prefetchThumbs(current, PREFETCH_SCREEN_ITEMS, prefetchCellPx)
-        viewModel.prefetchThumbs(other, PREFETCH_SCREEN_ITEMS, prefetchCellPx)
+        // 图片屏与视频屏互为预热对象；图集屏是列表、切过去再点开才铺图，
+        // 所以停在图集屏时只把图片屏预热好即可。
+        viewModel.prefetchThumbs(photos, PREFETCH_SCREEN_ITEMS, prefetchCellPx)
+        if (!mixedMedia) viewModel.prefetchThumbs(videoPhotos, PREFETCH_SCREEN_ITEMS, prefetchCellPx)
     }
 
     // 文件夹列表的滚动状态提升到父级：进入子文件夹、右滑返回时复用同一个实例，
@@ -232,6 +240,8 @@ fun GalleryScreen(
     val folderListState = rememberLazyListState()
     // 视频屏的文件夹列表用独立滚动状态：两页可能同时组合，共用一个 LazyListState 会互相干扰
     val videoFolderListState = rememberLazyListState()
+    // 图集列表的滚动状态（独立一份，与文件夹列表互不干扰）
+    val collectionListState = rememberLazyListState()
 
     var permissionGranted by remember { mutableStateOf(hasMediaPermission(context)) }
     var needSettings by remember { mutableStateOf(false) }
@@ -240,8 +250,15 @@ fun GalleryScreen(
     // ── 创建 / 删除文件夹弹窗 ──
     var showCreateFolder by remember { mutableStateOf(false) }
     var pendingDeleteFolder by remember { mutableStateOf<FolderEntry?>(null) }
-    // 文件夹长按菜单（隐藏 / 删除）
+    // 文件夹长按菜单（隐藏 / 重命名 / 删除；重命名只对应用内创建的文件夹显示）
     var folderMenu by remember { mutableStateOf<FolderEntry?>(null) }
+    var renameFolderTarget by remember { mutableStateOf<FolderEntry?>(null) }
+
+    // ── 图集：新建 / 重命名 / 隐藏 / 删除 ──
+    var showCreateCollection by remember { mutableStateOf(false) }
+    var collectionMenu by remember { mutableStateOf<CollectionEntry?>(null) }
+    var pendingDeleteCollection by remember { mutableStateOf<CollectionEntry?>(null) }
+    var renameCollectionTarget by remember { mutableStateOf<CollectionEntry?>(null) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -349,7 +366,7 @@ fun GalleryScreen(
                                             columns = gridColumns,
                                             onColumnsChanged = { viewModel.setGridColumns(it) },
                                             // 表冠只驱动当前显示的那页
-                                            crownEvents = if (pagerState.currentPage == 0) crownEvents else emptyFlow(),
+                                            crownEvents = if (pagerState.currentPage == viewModel.PAGE_IMAGES) crownEvents else emptyFlow(),
                                             animateGifs = animateGifs,
                                             showNames = showPhotoNames,
                                             hasMore = false,
@@ -381,7 +398,7 @@ fun GalleryScreen(
                         )
                         viewMode == GalleryViewMode.FOLDER -> FolderList(
                             folders = folders,
-                            crownEvents = if (pagerState.currentPage == 0) crownEvents else emptyFlow(),
+                            crownEvents = if (pagerState.currentPage == viewModel.PAGE_IMAGES) crownEvents else emptyFlow(),
                             isRound = isRound,
                             listState = folderListState,
                             onOpen = { viewModel.openFolder(it.path) },
@@ -392,7 +409,7 @@ fun GalleryScreen(
                             items = photos,
                             columns = gridColumns,
                             onColumnsChanged = { viewModel.setGridColumns(it) },
-                            crownEvents = if (pagerState.currentPage == 0) crownEvents else emptyFlow(),
+                            crownEvents = if (pagerState.currentPage == viewModel.PAGE_IMAGES) crownEvents else emptyFlow(),
                             animateGifs = animateGifs,
                             showNames = showPhotoNames,
                             hasMore = visibleCount < totalCount,
@@ -451,7 +468,7 @@ fun GalleryScreen(
                                             items = videoFolderPhotos,
                                             columns = gridColumns,
                                             onColumnsChanged = { viewModel.setGridColumns(it) },
-                                            crownEvents = if (pagerState.currentPage == 1) crownEvents else emptyFlow(),
+                                            crownEvents = if (pagerState.currentPage == viewModel.PAGE_VIDEOS) crownEvents else emptyFlow(),
                                             animateGifs = animateGifs,
                                             showNames = showPhotoNames,
                                             hasMore = false,
@@ -485,7 +502,7 @@ fun GalleryScreen(
                         // 文件夹模式：视频文件夹列表
                         viewMode == GalleryViewMode.FOLDER -> FolderList(
                             folders = videoFolders,
-                            crownEvents = if (pagerState.currentPage == 1) crownEvents else emptyFlow(),
+                            crownEvents = if (pagerState.currentPage == viewModel.PAGE_VIDEOS) crownEvents else emptyFlow(),
                             isRound = isRound,
                             listState = videoFolderListState,
                             onOpen = { viewModel.openVideoFolder(it.path) },
@@ -500,7 +517,7 @@ fun GalleryScreen(
                             items = videoPhotos,
                             columns = gridColumns,
                             onColumnsChanged = { viewModel.setGridColumns(it) },
-                            crownEvents = if (pagerState.currentPage == 1) crownEvents else emptyFlow(),
+                            crownEvents = if (pagerState.currentPage == viewModel.PAGE_VIDEOS) crownEvents else emptyFlow(),
                             animateGifs = animateGifs,
                             showNames = showPhotoNames,
                             hasMore = false,
@@ -530,21 +547,95 @@ fun GalleryScreen(
                     }
                 }
 
-                if (mixedMedia) {
-                    // 共同展示：单屏合并列表（imagePage 里已是合并后的 photos）
-                    Box(Modifier.fillMaxSize()) { imagePage() }
-                } else {
-                    // 分屏：横向滑动切换图片 / 视频，纵向滚动与表冠交给各页列表。
-                    // 多选时禁用翻页，避免横向框选手势被 pager 抢走。
-                    // beyondBoundsPageCount = 1：把相邻那一屏也组合出来（各页列表只组合首屏可见项），
-                    // 滑过去时列表结构、缩略图请求都已就绪，不会滑到一半才开始建树。
-                    HorizontalPager(
-                        state = pagerState,
-                        userScrollEnabled = !selectionMode,
-                        beyondBoundsPageCount = 1
-                    ) { page ->
-                        Box(Modifier.fillMaxSize()) {
-                            if (page == 0) imagePage() else videoPage()
+                // ── 图集页（第一屏）：图集列表；点进某个图集后是它的照片网格 ──
+                val collectionPage: @Composable () -> Unit = {
+                    if (openCollectionId != null) {
+                        SwipeBackContainer(
+                            onBack = { viewModel.closeCollection() },
+                            backContent = {
+                                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                                    CollectionList(
+                                        collections = collectionEntries,
+                                        crownEvents = emptyFlow(),
+                                        isRound = isRound,
+                                        listState = collectionListState,
+                                        onOpen = { viewModel.openCollection(it.id) },
+                                        onCreate = { showCreateCollection = true },
+                                        onLongPress = { collectionMenu = it }
+                                    )
+                                }
+                            },
+                            content = {
+                                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                                    if (collectionPhotos.isEmpty()) {
+                                        FolderHint("这个图集里还没有照片\n回图集列表长按可隐藏、重命名或删除")
+                                    } else {
+                                        ScalingPhotoList(
+                                            items = collectionPhotos,
+                                            columns = gridColumns,
+                                            onColumnsChanged = { viewModel.setGridColumns(it) },
+                                            crownEvents = if (pagerState.currentPage == viewModel.PAGE_COLLECTIONS) crownEvents else emptyFlow(),
+                                            animateGifs = animateGifs,
+                                            showNames = showPhotoNames,
+                                            hasMore = false,
+                                            totalCount = collectionPhotos.size,
+                                            // 图集里不做多选删除：图集只是篮子，删照片请回图片列表，
+                                            // 避免「在篮子里删了一张，别的图集里也少了一张」的误操作。
+                                            selectionMode = false,
+                                            selectedUris = emptySet(),
+                                            centerScale = isRound,
+                                            onLoadMore = {},
+                                            onPhotoClick = { photo ->
+                                                if (photo.isVideo) onVideoClick(photo) else onPhotoClick(photo)
+                                            },
+                                            onRecordOrigin = { rect, painter ->
+                                                viewModel.viewerOrigin = rect
+                                                viewModel.viewerThumb = painter
+                                            },
+                                            onOpenPhoto = { uri ->
+                                                collectionPhotos.firstOrNull { it.uri.toString() == uri }
+                                                    ?.let(onPhotoClick)
+                                            },
+                                            onLongPress = {},
+                                            onToggle = {},
+                                            onSelectRange = {},
+                                            onDeselectRange = {},
+                                            onCancelSelection = {},
+                                            onDeleteSelected = {},
+                                            sortMode = sortMode,
+                                            videoThumb = videoThumbProvider
+                                        )
+                                    }
+                                }
+                            }
+                        )
+                    } else {
+                        CollectionList(
+                            collections = collectionEntries,
+                            crownEvents = if (pagerState.currentPage == viewModel.PAGE_COLLECTIONS) crownEvents else emptyFlow(),
+                            isRound = isRound,
+                            listState = collectionListState,
+                            onOpen = { viewModel.openCollection(it.id) },
+                            onCreate = { showCreateCollection = true },
+                            onLongPress = { collectionMenu = it }
+                        )
+                    }
+                }
+
+                // 三屏（共同展示时两屏）：横向滑动切换，纵向滚动与表冠交给各页列表。
+                // 多选时禁用翻页，避免横向框选手势被 pager 抢走。
+                // beyondBoundsPageCount = 1：把相邻那一屏也组合出来（各页列表只组合首屏可见项），
+                // 滑过去时列表结构、缩略图请求都已就绪，不会滑到一半才开始建树。
+                HorizontalPager(
+                    state = pagerState,
+                    userScrollEnabled = !selectionMode,
+                    beyondBoundsPageCount = 1
+                ) { page ->
+                    Box(Modifier.fillMaxSize()) {
+                        when (page) {
+                            viewModel.PAGE_COLLECTIONS -> collectionPage()
+                            viewModel.PAGE_IMAGES -> imagePage()
+                            else -> videoPage()
                         }
                     }
                 }
@@ -582,7 +673,9 @@ fun GalleryScreen(
             )
         }
 
-        // 文件夹长按菜单：隐藏 / 删除（所有文件夹都可用）
+        // 文件夹长按菜单：隐藏 / 重命名 / 删除
+        // 重命名只对「应用内创建的文件夹」开放：系统自带目录里可能混着别的应用放的文件，
+        // 改名会影响它们，所以只让应用自己建的目录改名。
         folderMenu?.let { target ->
             WatchDialog(
                 onDismiss = { folderMenu = null },
@@ -600,6 +693,16 @@ fun GalleryScreen(
                     if (openVideoFolder == target.path) viewModel.closeVideoFolder()
                     folderMenu = null
                 }
+                if (viewModel.isCreatedFolder(target.path)) {
+                    Spacer(Modifier.height(6.dp))
+                    FolderMenuAction(
+                        icon = Icons.Filled.DriveFileRenameOutline,
+                        label = "重命名"
+                    ) {
+                        folderMenu = null
+                        renameFolderTarget = target
+                    }
+                }
                 Spacer(Modifier.height(6.dp))
                 FolderMenuAction(
                     icon = Icons.Filled.Delete,
@@ -609,6 +712,112 @@ fun GalleryScreen(
                     folderMenu = null
                     pendingDeleteFolder = target
                 }
+            }
+        }
+
+        // 文件夹重命名（只有应用内创建的文件夹会出现这个入口）
+        renameFolderTarget?.let { target ->
+            RenameDialog(
+                initial = target.name,
+                title = "重命名文件夹",
+                confirmLabel = "确定",
+                onDismiss = { renameFolderTarget = null },
+                onConfirm = { name ->
+                    renameFolderTarget = null
+                    if (!viewModel.renameCreatedFolder(target.path, name)) {
+                        hint = "重命名失败：名称无效或已存在"
+                    }
+                }
+            )
+        }
+
+        // ── 图集长按菜单：隐藏 / 重命名 / 删除（和文件夹同一个样式）──
+        collectionMenu?.let { target ->
+            WatchDialog(
+                onDismiss = { collectionMenu = null },
+                title = target.name,
+                cancelLabel = "取消",
+                onCancel = { collectionMenu = null }
+            ) {
+                FolderMenuAction(
+                    icon = Icons.Filled.VisibilityOff,
+                    label = "隐藏"
+                ) {
+                    viewModel.setCollectionHidden(target.id, true)
+                    collectionMenu = null
+                }
+                Spacer(Modifier.height(6.dp))
+                FolderMenuAction(
+                    icon = Icons.Filled.DriveFileRenameOutline,
+                    label = "重命名"
+                ) {
+                    collectionMenu = null
+                    renameCollectionTarget = target
+                }
+                Spacer(Modifier.height(6.dp))
+                FolderMenuAction(
+                    icon = Icons.Filled.Delete,
+                    label = "删除图集",
+                    danger = true
+                ) {
+                    collectionMenu = null
+                    pendingDeleteCollection = target
+                }
+            }
+        }
+
+        // 重命名图集
+        renameCollectionTarget?.let { target ->
+            RenameDialog(
+                initial = target.name,
+                title = "重命名图集",
+                confirmLabel = "确定",
+                onDismiss = { renameCollectionTarget = null },
+                onConfirm = { name ->
+                    renameCollectionTarget = null
+                    if (!viewModel.renameCollection(id = target.id, name = name)) {
+                        hint = "图集已存在或名称无效"
+                    }
+                }
+            )
+        }
+
+        // 新建图集
+        if (showCreateCollection) {
+            RenameDialog(
+                initial = "",
+                title = "新建图集",
+                confirmLabel = "创建",
+                onDismiss = { showCreateCollection = false },
+                onConfirm = { name ->
+                    showCreateCollection = false
+                    if (viewModel.createCollection(name)) {
+                        viewModel.showToast("已新建图集「${name.trim()}」")
+                    } else {
+                        hint = "图集已存在或名称无效"
+                    }
+                }
+            )
+        }
+
+        // 删除图集：只删这个篮子，照片一张都不动
+        pendingDeleteCollection?.let { target ->
+            WatchDialog(
+                onDismiss = { pendingDeleteCollection = null },
+                title = "删除图集",
+                cancelLabel = "取消",
+                confirmLabel = "删除",
+                onCancel = { pendingDeleteCollection = null },
+                onConfirm = {
+                    viewModel.deleteCollection(target.id)
+                    pendingDeleteCollection = null
+                }
+            ) {
+                Text(
+                    "确定删除图集「${target.name}」吗？\n图集只是归类，里面的 ${target.count} 张照片不会被删除，会回到图片列表。删除后可在设置抽屉「撤销删除」恢复。",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
             }
         }
 
@@ -1616,6 +1825,158 @@ private fun FolderMenuAction(
             color = tint,
             maxLines = 1
         )
+    }
+}
+
+/**
+ * 图集列表：每一行是一个「篮子」。
+ *
+ * 与文件夹列表刻意长得一样（同样的标题 + 右侧新建按钮、同样的圆角行、同样的封面/张数），
+ * 因为对用户来说它们是同一类东西 —— 只是图集不改文件路径，照片可以同时属于多个图集。
+ * 长按弹出与文件夹相同的菜单：隐藏 / 重命名 / 删除。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CollectionList(
+    collections: List<CollectionEntry>,
+    crownEvents: Flow<Float>,
+    isRound: Boolean,
+    listState: LazyListState,
+    onOpen: (CollectionEntry) -> Unit,
+    onCreate: () -> Unit,
+    onLongPress: (CollectionEntry) -> Unit
+) {
+    // 标题行：图集数 + 右侧新建按钮。
+    // 空列表也保留这一行 —— 用户要求「标题旁边要有创建按钮」，
+    // 第一次进来（一个图集都还没有）正是最需要这个按钮的时候。
+    val header: @Composable () -> Unit = {
+        Box(
+            Modifier.fillMaxWidth().height(36.dp).scalingItem("collection_header", scale = false)
+        ) {
+            val addButton: @Composable () -> Unit = {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onCreate),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Filled.Add, "新建图集",
+                        modifier = Modifier.size(20.dp),
+                        tint = AppColors.Primary
+                    )
+                }
+            }
+            if (isRound) {
+                Row(
+                    modifier = Modifier.align(Alignment.Center),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "图集 · ${collections.size}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    addButton()
+                }
+            } else {
+                Text(
+                    "图集 · ${collections.size}",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+                Box(modifier = Modifier.align(Alignment.CenterEnd)) { addButton() }
+            }
+        }
+    }
+
+    if (collections.isEmpty()) {
+        Column(Modifier.fillMaxSize()) {
+            header()
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                FolderHint("还没有图集\n图集只是给照片分个类，不会移动或复制照片\n（隐藏的图集可在设置里恢复）")
+            }
+        }
+        return
+    }
+    ScalingScrollColumn(crownEvents = crownEvents, listState = listState) {
+        item(key = "collection_header") { header() }
+        collections.forEach { c ->
+            item(key = "collection_${c.id}") {
+                CollectionRow(c, onOpen, onLongPress)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CollectionRow(
+    collection: CollectionEntry,
+    onOpen: (CollectionEntry) -> Unit,
+    onLongPress: (CollectionEntry) -> Unit
+) {
+    val itemKey = "collection_${collection.id}"
+    Surface(
+        modifier = Modifier.fillMaxWidth().height(56.dp).scalingItem(itemKey)
+            .combinedClickable(
+                onClick = { onOpen(collection) },
+                onLongClick = { onLongPress(collection) }
+            ),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant
+    ) {
+        Row(
+            Modifier.fillMaxSize().padding(horizontal = 7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier.size(42.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surface),
+                contentAlignment = Alignment.Center
+            ) {
+                val cover = collection.cover
+                if (cover != null) {
+                    Image(
+                        painter = rememberAsyncImagePainter(cover.uri),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        Icons.Filled.Collections, null,
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    collection.name,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    if (collection.count == 0) "空图集" else "${collection.count} 张照片",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                Icons.Filled.ChevronRight, null,
+                modifier = Modifier.size(15.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 
