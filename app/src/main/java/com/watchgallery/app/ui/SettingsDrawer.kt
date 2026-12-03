@@ -56,8 +56,9 @@ fun SettingsDrawer(
     coverProgress: () -> Float = { 1f },
     /** 底部索引条：主界面屏数（1 = 图片视频合并，只画一条线；2 = 图片/视频两屏画两段） */
     pageCount: Int = 1,
-    /** 连续翻页进度：currentPage + currentPageOffsetFraction，索引条据此实时插值 */
-    pageProgress: Float = 0f,
+    /** 连续翻页进度：currentPage + currentPageOffsetFraction，索引条据此实时插值。
+     *  同样用 lambda：每帧都变的值放到绘制阶段读，只重绘、不引起任何重组。 */
+    pageProgress: () -> Float = { 0f },
     content: @Composable () -> Unit
 ) {
     val density = LocalDensity.current
@@ -207,31 +208,42 @@ private fun GrabLine(modifier: Modifier = Modifier) {
  *   手指拖动时两段实时渐变（像手机相册的页码条），不是等翻完页才跳变；
  * - 单屏（图片视频共同展示）：退化为原来的一条细线。
  * 位置本身不会被点击切页（切页靠左右滑），只是视觉指示 + 上滑手势区。
+ *
+ * 整条用 Canvas 画、进度在绘制阶段读：每段槽位宽度固定，条宽在槽内居中变化，
+ * 于是每帧只重绘这一小块，不会因为「宽度是布局参数」而每帧重新测量整行。
  */
 @Composable
 private fun PageIndicator(
     pageCount: Int,
-    progress: Float,
+    progress: () -> Float,
     modifier: Modifier = Modifier
 ) {
     if (pageCount <= 1) {
         GrabLine(modifier)
         return
     }
-    Row(
-        modifier = modifier,
-        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
+    val slot = 20.dp
+    val gap = 6.dp
+    val totalWidth = slot * pageCount + gap * (pageCount - 1)
+    androidx.compose.foundation.Canvas(
+        modifier = modifier.width(totalWidth).height(3.dp)
     ) {
-        repeat(pageCount) { i ->
+        val p = progress()
+        if (!p.isFinite()) return@Canvas
+        val slotPx = slot.toPx()
+        val gapPx = gap.toPx()
+        val minW = 8.dp.toPx()
+        val maxW = 20.dp.toPx()
+        for (i in 0 until pageCount) {
             // 1 = 完全停在当前页；0 = 完全离开。相邻两页随滑动连续过渡
-            val near = (1f - kotlin.math.abs(progress - i)).coerceIn(0f, 1f)
-            Box(
-                Modifier
-                    .width((8f + 12f * near).dp)
-                    .height(3.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.4f + 0.45f * near))
+            val near = (1f - kotlin.math.abs(p - i)).coerceIn(0f, 1f)
+            val w = minW + (maxW - minW) * near
+            val left = i * (slotPx + gapPx) + (slotPx - w) / 2f
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.4f + 0.45f * near),
+                topLeft = androidx.compose.ui.geometry.Offset(left, 0f),
+                size = androidx.compose.ui.geometry.Size(w, size.height),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f)
             )
         }
     }

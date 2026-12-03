@@ -24,6 +24,7 @@ import com.watchgallery.app.edit.Stroke
 import com.watchgallery.app.theme.ThemeMode
 import com.watchgallery.app.util.ImageSaver
 import com.watchgallery.app.util.ReleaseInfo
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -577,12 +578,18 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * 主界面 / 最近删除的水平翻页进度：`currentPage + currentPageOffsetFraction`。
      * 连续值（0f..1f），底部索引条据此实时插值，而不是等翻完页才跳变。
+     *
+     * 刻意用 Compose 的 [mutableFloatStateOf] 而不是 StateFlow：
+     * 这个值滑动时每帧都在变，走 StateFlow + collectAsState 会让读取它的整个
+     * 界面作用域（MainActivity 里那一整棵树，含设置抽屉、相册两页）每帧重组一次，
+     * 表上就是「两屏之间滑动很卡」。改成 SnapshotState 后，只要读取点放在
+     * 绘制阶段（索引条的 Canvas），每帧只触发重绘，不触发任何重组。
      */
-    private val _pageProgress = MutableStateFlow(0f)
-    val pageProgress: StateFlow<Float> = _pageProgress
+    val pageProgress = androidx.compose.runtime.mutableFloatStateOf(0f)
+
     fun setPageProgress(p: Float) {
         if (!p.isFinite()) return
-        if (kotlin.math.abs(_pageProgress.value - p) > 0.001f) _pageProgress.value = p
+        if (kotlin.math.abs(pageProgress.floatValue - p) > 0.001f) pageProgress.floatValue = p
     }
 
 
@@ -1036,6 +1043,42 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 取视频缩略图（IO 解码；GalleryScreen 在 Dispatchers.IO 里调用） */
     fun videoThumbnail(photo: Photo, sizePx: Int): android.graphics.Bitmap? = repo.videoThumbnail(photo, sizePx)
+
+    /**
+     * 预热「另一屏」首屏缩略图。
+     *
+     * 图片页 ↔ 视频页横向滑动时，pager 的相邻页虽然会提前组合（beyondBoundsPageCount），
+     * 但首屏那十几张真正解码出来仍需时间：图片走 Coil、视频要抓首帧，
+     * 等滑到位才开始解，就是「滑过去先白一片、然后一张张蹦出来」。
+     * 这里在后台先把它们解码进各自的缓存（Coil 内存缓存 / 视频首帧缓存），
+     * 滑到时直接命中，等于零等待。
+     *
+     * 只取前 [count] 张（首屏量级），不会把整个列表都读一遍。
+     */
+    fun prefetchThumbs(list: List<Photo>, count: Int, cellPx: Int) {
+        if (list.isEmpty() || count <= 0 || cellPx <= 0) return
+        val app = getApplication<Application>()
+        val targets = list.take(count)
+        viewModelScope.launch(Dispatchers.IO) {
+            for (p in targets) {
+                if (p.isVideo) {
+                    // 视频：抓首帧（内部有内存缓存，重复调用几乎无开销）
+                    runCatching { repo.videoThumbnail(p, cellPx) }
+                } else {
+                    // 图片：先用 Coil 解一遍。请求参数与网格里的完全一致（同 data、同 size），
+                    // Coil 的内存缓存 key 因此相同，网格正式组合时直接命中缓存不重新解码。
+                    runCatching {
+                        coil.Coil.imageLoader(app).enqueue(
+                            coil.request.ImageRequest.Builder(app)
+                                .data(p.uri)
+                                .size(cellPx, cellPx)
+                                .build()
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     /** 从系统文件选择器导入照片（复制进应用私有目录，之后一定读得到） */
     fun importPhotos(uris: List<Uri>) {

@@ -109,6 +109,10 @@ fun TrashScreen(
     val videoTrash = remember(photos) { photos.filter { it.isVideo } }
     val pageCount = if (mixedMedia) 1 else 2
     val pagerState = rememberPagerState(pageCount = { pageCount })
+    // 取帧 lambda 固定身份：否则每次重组都会让每个视频格子的 produceState 重启、首帧重解
+    val trashVideoThumb = remember(viewModel) {
+        { p: Photo, px: Int -> viewModel.videoThumbnail(p, px) }
+    }
     // 开关把页数从 2 变成 1 时，当前页可能越界（停在不存在的第 2 屏），收敛回第一屏
     LaunchedEffect(pageCount) {
         if (pagerState.currentPage >= pageCount) pagerState.scrollToPage(0)
@@ -217,7 +221,7 @@ fun TrashScreen(
                                 onDeselectRange = { removeRange(it) },
                                 onCancelSelection = { exitSelection() },
                                 onDeleteSelected = { doDelete() },
-                                videoThumb = { p, px -> viewModel.videoThumbnail(p, px) }
+                                videoThumb = trashVideoThumb
                             )
                         }
                     }
@@ -229,7 +233,9 @@ fun TrashScreen(
                             state = pagerState,
                             modifier = Modifier.fillMaxSize(),
                             // 多选时禁用翻页，横向手势留给框选
-                            userScrollEnabled = !selectionMode
+                            userScrollEnabled = !selectionMode,
+                            // 相邻屏提前组合，滑过去不用等列表建树
+                            beyondBoundsPageCount = 1
                         ) { idx ->
                             Box(Modifier.fillMaxSize()) { pageContent(idx) }
                         }
@@ -237,27 +243,36 @@ fun TrashScreen(
                 }
 
                 // ── 分屏索引条：半透明，当前屏更长更亮；合并展示 / 多选时隐藏 ──
+                // 用 Canvas 在绘制阶段取翻页进度：滑动时只重绘这两段小条，不重组、不重新测量，
+                // 否则每帧一次的组合 + 布局在表上就是「滑起来发涩」。
                 if (!mixedMedia && !selectionMode && photos.isNotEmpty()) {
-                    Row(
+                    val slot = 20.dp
+                    val gap = 6.dp
+                    androidx.compose.foundation.Canvas(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(bottom = 3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(bottom = 3.dp)
+                            .width(slot * 2 + gap)
+                            .height(3.dp)
                     ) {
-                        // 连续进度：左右拖动时两段实时渐变，不是翻完页才跳
                         val progress = pagerState.currentPage + pagerState.currentPageOffsetFraction
-                        repeat(2) { i ->
-                            val near = (1f - kotlin.math.abs(progress - i)).coerceIn(0f, 1f)
-                            Box(
-                                Modifier
-                                    .width((8f + 12f * near).dp)
-                                    .height(3.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        Color.White.copy(alpha = 0.4f + 0.45f * near)
-                                    )
-                            )
+                        if (progress.isFinite()) {
+                            val slotPx = slot.toPx()
+                            val gapPx = gap.toPx()
+                            val minW = 8.dp.toPx()
+                            val maxW = 20.dp.toPx()
+                            repeat(2) { i ->
+                                // 连续进度：左右拖动时两段实时渐变，不是翻完页才跳
+                                val near = (1f - kotlin.math.abs(progress - i)).coerceIn(0f, 1f)
+                                val w = minW + (maxW - minW) * near
+                                val left = i * (slotPx + gapPx) + (slotPx - w) / 2f
+                                drawRoundRect(
+                                    color = Color.White.copy(alpha = 0.4f + 0.45f * near),
+                                    topLeft = androidx.compose.ui.geometry.Offset(left, 0f),
+                                    size = androidx.compose.ui.geometry.Size(w, size.height),
+                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f)
+                                )
+                            }
                         }
                     }
                 }

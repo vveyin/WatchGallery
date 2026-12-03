@@ -895,10 +895,62 @@ class MediaRepository(private val context: Context) {
     }
 
     /**
-     * 取视频缩略图：优先 MediaStore 缓存的缩略图（已生成时最快），
-     * 没有则用 MediaMetadataRetriever 现场抓第一帧。失败返回 null。
+     * 视频缩略图内存缓存：key = "uri@px"，按字节上限 12MB（约 20~30 张首帧）。
+     *
+     * 没有这层缓存时，每次重组合（滑动翻页、选中态变化、设置项改动都会让列表重组）
+     * 都会重新走一遍 MediaMetadataRetriever，一帧几十毫秒 × 一屏十几张，
+     * 主线程等结果就表现为「翻页一顿一顿」。
+     */
+    private val videoThumbCache =
+        object : android.util.LruCache<String, android.graphics.Bitmap>(12 * 1024 * 1024) {
+            override fun sizeOf(key: String, value: android.graphics.Bitmap): Int = value.byteCount
+        }
+
+    /**
+     * 首帧解码的并发闸门（同时最多 2 个）。
+     * 一屏十几张视频同时抓帧，弱 CPU 的手表会被解码占满，滑动自然掉帧；
+     * 限流后单个稍慢一点，但整体平滑，且只影响首次（之后都走内存缓存）。
+     */
+    private val videoThumbGate = java.util.concurrent.Semaphore(2)
+
+    /**
+     * 取视频缩略图：优先内存缓存 → MediaStore 缓存的缩略图（已生成时最快）
+     * → MediaMetadataRetriever 现场抓第一帧。失败返回 null。
+     *
+     * @param sizePx 目标边长（格子像素）；命中缓存或新解出的帧都按它缓存
      */
     fun videoThumbnail(photo: Photo, sizePx: Int): android.graphics.Bitmap? {
+        val key = "${photo.uri}@$sizePx"
+        videoThumbCache.get(key)?.let { if (!it.isRecycled) return it }
+        // 抢不到名额就等一下（调用方都在 IO 线程，不会卡主线程）
+        videoThumbGate.acquireUninterruptibly()
+        try {
+            // 排队期间别的线程可能已经解好了同一张
+            videoThumbCache.get(key)?.let { if (!it.isRecycled) return it }
+            val raw = decodeVideoThumbnail(photo) ?: return null
+            // 原帧往往 1080p 起步，直接塞进格子会白白吃掉内存、上屏时还要做缩放开销；
+            // 比目标尺寸大两倍以上就等比缩一次再缓存（不动用 recycle，避免别处还引用着同一张）
+            val bmp = if (sizePx > 0 && maxOf(raw.width, raw.height) > sizePx * 2) {
+                val ratio = sizePx.toFloat() / maxOf(raw.width, raw.height)
+                try {
+                    android.graphics.Bitmap.createScaledBitmap(
+                        raw,
+                        (raw.width * ratio).toInt().coerceAtLeast(1),
+                        (raw.height * ratio).toInt().coerceAtLeast(1),
+                        true
+                    )
+                } catch (_: Throwable) {
+                    raw
+                }
+            } else raw
+            videoThumbCache.put(key, bmp)
+            return bmp
+        } finally {
+            videoThumbGate.release()
+        }
+    }
+
+    private fun decodeVideoThumbnail(photo: Photo): android.graphics.Bitmap? {
         // 1) MediaStore 缩略图（仅 content:// 的 MediaStore 视频有）
         if (photo.uri.scheme == "content" && photo.mimeType.startsWith("video")) {
             try {

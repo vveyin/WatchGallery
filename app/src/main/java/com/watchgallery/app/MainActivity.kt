@@ -291,7 +291,10 @@ private fun AppNavigation(
     val blurBackdrop by viewModel.blurBackdrop.collectAsState()
     val animateGifs by viewModel.animateGifs.collectAsState()
     val mixedMedia by viewModel.mixedMedia.collectAsState()
-    val pageProgress by viewModel.pageProgress.collectAsState()
+    // 翻页进度刻意不用 collectAsState 收集：它滑动时每帧都在变，一旦在这里读取，
+    // 整个界面（相册两屏 + 设置抽屉）就会跟着每帧重组，滑起来明显发卡。
+    // 交给索引条在绘制阶段去读（见 SettingsDrawer 的 PageIndicator），只重绘不重组。
+    val pageProgressProvider: () -> Float = { viewModel.pageProgress.floatValue }
     // 打开大图时点击的那张缩略图位置 + 已解码的缩略图本身，供大图页做「从缩略图展开」的入场动画
     var viewerOrigin by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var viewerThumb by remember {
@@ -741,7 +744,7 @@ private fun AppNavigation(
             blurEnabled = blurBackdrop,
             coverProgress = drawerCover,
             pageCount = if (mixedMedia) 1 else 2,
-            pageProgress = pageProgress,
+            pageProgress = pageProgressProvider,
             onOpened = { settingsOpen = true },
             onClosed = { settingsOpen = false }
         ) {

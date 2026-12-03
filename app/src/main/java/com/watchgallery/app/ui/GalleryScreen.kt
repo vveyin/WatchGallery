@@ -118,6 +118,12 @@ private const val SELECT_DIRECTION_SLOP = 20f
 /** 分页预加载提前量：还剩这么多排就加载下一批 */
 private const val PRELOAD_ROWS = 5
 
+/**
+ * 跨屏预热的条数：约等于圆表首屏能看到的格子数（1~3 列 × 3~4 排）。
+ * 只预热这么多，滑过去正好够铺满一屏，不会为了「预加载」把整个列表都解码一遍。
+ */
+private const val PREFETCH_SCREEN_ITEMS = 9
+
 /** 视频时长显示：m:ss 或 h:mm:ss */
 private fun formatDuration(ms: Long): String {
     if (ms <= 0) return "0:00"
@@ -195,6 +201,30 @@ fun GalleryScreen(
         if (pagerState.currentPage != vmPage && vmPage < pageCount) {
             pagerState.animateScrollToPage(vmPage)
         }
+    }
+
+    // 缩略图取帧器固定住身份：以前是每次重组都新建一个 lambda 传进列表，
+    // 列表里每张视频的 produceState 把 lambda 当 key，于是任何一次重组（滑动翻页、
+    // 多选状态变化、设置项改动…）都会把一屏视频的首帧重新解一遍 —— 这是切屏卡顿的元凶。
+    val videoThumbProvider = remember(viewModel) {
+        { p: Photo, px: Int -> viewModel.videoThumbnail(p, px) }
+    }
+
+    // 两屏交叉预热：停在图片页时先把视频页首屏的缩略图抓出来，停在视频页时反过来预取图片。
+    // 不是把整个列表都加载，只取首屏量级（数量见 PREFETCH_SCREEN_ITEMS），
+    // 保证滑过去的那一刻格子已经能立刻显示出来。
+    val prefetchDensity = LocalDensity.current
+    val prefetchCellPx = with(prefetchDensity) {
+        (LocalConfiguration.current.screenWidthDp.dp.toPx() / gridColumns.toFloat())
+            .toInt().coerceAtLeast(96)
+    }
+    LaunchedEffect(pagerState.currentPage, mixedMedia, photos, videoPhotos, prefetchCellPx) {
+        if (mixedMedia) return@LaunchedEffect
+        // 当前这一屏首屏也顺手预热（冷启动直接落在视频页时同样受益）
+        val current = if (pagerState.currentPage == 0) photos else videoPhotos
+        val other = if (pagerState.currentPage == 0) videoPhotos else photos
+        viewModel.prefetchThumbs(current, PREFETCH_SCREEN_ITEMS, prefetchCellPx)
+        viewModel.prefetchThumbs(other, PREFETCH_SCREEN_ITEMS, prefetchCellPx)
     }
 
     // 文件夹列表的滚动状态提升到父级：进入子文件夹、右滑返回时复用同一个实例，
@@ -343,7 +373,7 @@ fun GalleryScreen(
                                             onCancelSelection = { viewModel.exitSelectionMode() },
                                             onDeleteSelected = { viewModel.deleteSelected() },
                                             sortMode = sortMode,
-                                            videoThumb = { p, px -> viewModel.videoThumbnail(p, px) }
+                                            videoThumb = videoThumbProvider
                                         )
                                     }
                                 }
@@ -388,7 +418,7 @@ fun GalleryScreen(
                             onCancelSelection = { viewModel.exitSelectionMode() },
                             onDeleteSelected = { viewModel.deleteSelected() },
                             sortMode = sortMode,
-                            videoThumb = { p, px -> viewModel.videoThumbnail(p, px) }
+                            videoThumb = videoThumbProvider
                         )
                     }
                 }
@@ -446,7 +476,7 @@ fun GalleryScreen(
                                             onCancelSelection = { viewModel.exitSelectionMode() },
                                             onDeleteSelected = { viewModel.deleteSelected() },
                                             sortMode = PhotoSortMode.NONE,
-                                            videoThumb = { p, px -> viewModel.videoThumbnail(p, px) }
+                                            videoThumb = videoThumbProvider
                                         )
                                     }
                                 }
@@ -495,7 +525,7 @@ fun GalleryScreen(
                             onCancelSelection = { viewModel.exitSelectionMode() },
                             onDeleteSelected = { viewModel.deleteSelected() },
                             sortMode = PhotoSortMode.NONE,
-                            videoThumb = { p, px -> viewModel.videoThumbnail(p, px) }
+                            videoThumb = videoThumbProvider
                         )
                     }
                 }
@@ -506,7 +536,13 @@ fun GalleryScreen(
                 } else {
                     // 分屏：横向滑动切换图片 / 视频，纵向滚动与表冠交给各页列表。
                     // 多选时禁用翻页，避免横向框选手势被 pager 抢走。
-                    HorizontalPager(state = pagerState, userScrollEnabled = !selectionMode) { page ->
+                    // beyondBoundsPageCount = 1：把相邻那一屏也组合出来（各页列表只组合首屏可见项），
+                    // 滑过去时列表结构、缩略图请求都已就绪，不会滑到一半才开始建树。
+                    HorizontalPager(
+                        state = pagerState,
+                        userScrollEnabled = !selectionMode,
+                        beyondBoundsPageCount = 1
+                    ) { page ->
                         Box(Modifier.fillMaxSize()) {
                             if (page == 0) imagePage() else videoPage()
                         }
@@ -1137,19 +1173,28 @@ internal fun ScalingPhotoList(
                 // 于是列表里是静态封面，点开看大图仍然是动的。
                 val cellPx = (screenWidthPx / displayColumns.floatValue).toInt().coerceAtLeast(96)
                 // 视频：Coil 解不了视频 Uri，单独在 IO 线程取首帧做缩略图；图片仍走 Coil。
+                // key 里只能放「数据相关」的值（uri / 格子像素）：把取帧 lambda 也当 key 的话，
+                // 外层每次重组都会换一个 lambda 实例，produceState 就被重启、首帧重解一遍。
+                val videoThumbLatest = rememberUpdatedState(videoThumb)
                 val videoFrame by produceState<android.graphics.Bitmap?>(
-                    initialValue = null, photo.uri, cellPx, videoThumb
+                    initialValue = null, photo.uri, cellPx
                 ) {
-                    if (photo.isVideo && videoThumb != null) {
-                        value = withContext(Dispatchers.IO) { videoThumb(photo, cellPx) }
+                    val fetch = videoThumbLatest.value
+                    if (photo.isVideo && fetch != null) {
+                        value = withContext(Dispatchers.IO) { fetch(photo, cellPx) }
                     }
                 }
                 val thumbModel = remember(photo.uri, animateGifs, cellPx) {
-                    val b = coil.request.ImageRequest.Builder(context)
-                        .data(photo.uri)
-                        .size(cellPx, cellPx)
-                    if (!animateGifs) b.decoderFactory(coil.decode.BitmapFactoryDecoder.Factory())
-                    b.build()
+                    // 视频不给 Coil 发请求：Coil 解不了视频 Uri，请求只会走一遍
+                    // 打开 → 解码失败 → 回退的完整流程，白白占 IO 与 CPU。
+                    // 视频的首帧由上面的 videoFrame 提供，这里留空即可。
+                    if (photo.isVideo) null else {
+                        val b = coil.request.ImageRequest.Builder(context)
+                            .data(photo.uri)
+                            .size(cellPx, cellPx)
+                        if (!animateGifs) b.decoderFactory(coil.decode.BitmapFactoryDecoder.Factory())
+                        b.build()
+                    }
                 }
                 val coilPainter = rememberAsyncImagePainter(thumbModel)
                 val thumbPainter = if (photo.isVideo && videoFrame != null) {
