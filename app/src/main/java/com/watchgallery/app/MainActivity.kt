@@ -291,6 +291,10 @@ private fun AppNavigation(
     val blurBackdrop by viewModel.blurBackdrop.collectAsState()
     val animateGifs by viewModel.animateGifs.collectAsState()
     val mixedMedia by viewModel.mixedMedia.collectAsState()
+    // 图集详情是否打开：打开后底部把手让给图集自己的抽屉（详细信息 / 重命名 / 删除）
+    val openCollectionId by viewModel.openCollection.collectAsState()
+    // 图集详情抽屉是否已经露出来：露出来时底部索引条要让开（它在图集层之上，否则会浮在面板上）
+    val collectionDrawerOpen by viewModel.collectionDrawerOpen.collectAsState()
     // 翻页进度刻意不用 collectAsState 收集：它滑动时每帧都在变，一旦在这里读取，
     // 整个界面（相册两屏 + 设置抽屉）就会跟着每帧重组，滑起来明显发卡。
     // 交给索引条在绘制阶段去读（见 SettingsDrawer 的 PageIndicator），只重绘不重组。
@@ -456,6 +460,34 @@ private fun AppNavigation(
 
     val current = backStack.last()
 
+    // ── 底部索引条的渐隐 / 渐显 ──
+    // 以前打开大图时，设置抽屉的底部把手（索引条）是直接被移出组合的，视觉上「啪」一下没了。
+    // 现在节点常驻、只改 alpha：进大图淡出；右划返回时按**手指进度**实时浮现，
+    // 而不是等返回完成才突然出现。整条在绘制阶段读，不引起任何重组。
+    val navBarAlpha = remember { Animatable(1f) }
+    // 图集详情不算「离开主页」：索引条留在原位，只是手势交给图集自己的抽屉；
+    // 等那个抽屉真的升起来（collectionDrawerOpen）才淡出，收起后再淡回来。
+    val onGalleryHome = current is Screen.Gallery && !settingsOpen &&
+        !selectionMode && !collectionDrawerOpen
+    LaunchedEffect(onGalleryHome) {
+        navBarAlpha.animateTo(
+            if (onGalleryHome) 1f else 0f,
+            tween(durationMillis = if (onGalleryHome) 220 else 200, easing = FastOutSlowInEasing)
+        )
+    }
+    // 入栈 / 右划返回期间进度每帧都在变：直接 snap 到进度上，做到「手到哪儿亮到哪儿」。
+    // 已经回到相册后不再 snap —— 出栈完成会把进度归零，继续跟就会把刚亮起来的索引条又抹掉。
+    val navAlphaState = rememberUpdatedState(navBarAlpha)
+    val navCurrentState = rememberUpdatedState(current)
+    LaunchedEffect(Unit) {
+        snapshotFlow { maxOf(enterOffset.value, swipeOffset.value) / enterWidthPx }
+            .collect { t ->
+                if (navCurrentState.value !is Screen.Gallery) {
+                    navAlphaState.value.snapTo(t.coerceIn(0f, 1f))
+                }
+            }
+    }
+
     // ── 冷启动自动检查更新 ──
     // 只在整个进程第一次打开 App 时做一次：
     //  - 从后台回到前台不会重建 Activity，天然不触发；
@@ -527,6 +559,7 @@ private fun AppNavigation(
                     isRound = isRound,
                     crownEvents = layerCrown,
                     animateGifs = animateGifs,
+                    blurEnabled = blurBackdrop,
                     onPhotoClick = { photo ->
                         if (tapAllowed()) {
                             // 共同展示时合并列表里可能点到视频，交给播放器而非大图页
@@ -746,6 +779,10 @@ private fun AppNavigation(
             // 三屏：图集 / 图片 / 视频；共同展示时是图集 / 图片（含视频）两屏
             pageCount = if (mixedMedia) 2 else 3,
             pageProgress = pageProgressProvider,
+            handleAlpha = { navBarAlpha.value },
+            // 进图集详情时底部让给图集自己的抽屉；看图 / 多选 / 设置展开时也不接管
+            handleEnabled = !settingsOpen && current is Screen.Gallery &&
+                !selectionMode && openCollectionId == null,
             onOpened = { settingsOpen = true },
             onClosed = { settingsOpen = false }
         ) {

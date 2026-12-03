@@ -59,6 +59,11 @@ fun SettingsDrawer(
     /** 连续翻页进度：currentPage + currentPageOffsetFraction，索引条据此实时插值。
      *  同样用 lambda：每帧都变的值放到绘制阶段读，只重绘、不引起任何重组。 */
     pageProgress: () -> Float = { 0f },
+    /** 底部把手（索引条）的不透明度：打开大图时渐隐、右划返回时随手指进度渐显。
+     *  同样在绘制阶段读，只重绘这一小块。 */
+    handleAlpha: () -> Float = { 1f },
+    /** 底部把手是否接管「上滑打开设置」的手势。进图集详情时是 false —— 那一屏有自己的抽屉。 */
+    handleEnabled: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val density = LocalDensity.current
@@ -96,13 +101,19 @@ fun SettingsDrawer(
 
     Box(Modifier.fillMaxSize()) {
         // ── 底部上滑把手：主界面可见；抽屉展开后被面板盖住，自然失效 ──
-        if (enabled) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(46.dp)
-                    .pointerInput(Unit) {
+        // 节点**常驻**、只用 alpha 隐藏：打开大图 / 编辑页 / 进图集详情时，
+        // 以前是直接把它从组合里摘掉，视觉上「啪」一下消失；现在淡出，
+        // 右划返回时还会跟着手指进度一点点浮回来。
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(46.dp)
+                .graphicsLayer { alpha = handleAlpha().coerceIn(0f, 1f) }
+                // 手势只挂在相册主页：图集详情那一屏的底部是它自己的抽屉把手，
+                // 这里必须让开，否则上滑会被设置抽屉抢走。
+                .then(
+                    if (handleEnabled) Modifier.pointerInput(Unit) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             // 按下就先拍一帧：此刻抽屉还在屏幕外，拍到的是干净相册
@@ -118,15 +129,15 @@ fun SettingsDrawer(
                                 onClaimed = { BlurBackdrop.setCovered(true) }
                             )
                         }
-                    },
-                contentAlignment = Alignment.BottomCenter
-            ) {
-                PageIndicator(
-                    pageCount = pageCount,
-                    progress = pageProgress,
-                    modifier = Modifier.padding(bottom = 12.dp)
-                )
-            }
+                    } else Modifier
+                ),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            PageIndicator(
+                pageCount = pageCount,
+                progress = pageProgress,
+                modifier = Modifier.padding(bottom = 12.dp)
+            )
         }
 
         // ── 背板：固定铺满整屏，只露出「抽屉盖住的那一块」——与面板退开动画完全解耦 ──
