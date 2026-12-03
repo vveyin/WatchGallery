@@ -440,7 +440,12 @@ private fun AppNavigation(
     //
     // enabled 条件里刻意排除「栈底相册 + 设置未开」：这种状态没有更深的层可退，
     // 必须放行给系统，否则用户按返回键将无法退出软件。
-    BackHandler(enabled = useSystemBack && (settingsOpen || backStack.size > 1)) {
+    // 图集详情是相册内部的二级菜单（不在导航栈里），返回键要先退回图集列表。
+    // 这一条必须放在**导航层**、且排在 backStack 之后判断：从图集里点开的大图
+    // 栈深 >1，那次返回该关的是大图，而不是把背后的图集也一起关掉。
+    BackHandler(
+        enabled = useSystemBack && (settingsOpen || backStack.size > 1 || openCollectionId != null)
+    ) {
         when {
             settingsOpen -> {
                 if (settingsAtRoot) {
@@ -454,6 +459,7 @@ private fun AppNavigation(
             backStack.size > 1 -> {
                 if (backStack.last() is Screen.Trash) onTrashBack() else goBack()
             }
+            openCollectionId != null -> viewModel.closeCollection()
         }
     }
 

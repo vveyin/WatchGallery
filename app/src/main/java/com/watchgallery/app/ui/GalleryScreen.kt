@@ -7,7 +7,6 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -211,8 +210,6 @@ fun GalleryScreen(
             showCollectionDetail = false
         }
     }
-    // 图集详情是二级菜单：返回键先退回图集列表，而不是直接退出应用
-    BackHandler(enabled = collectionDetail) { viewModel.closeCollection() }
 
     // 三屏：0 = 图集，1 = 图片，2 = 视频。共同展示开启时只有前两屏（图片里已含视频）。
     // 初始停在「主页设置」选的那一屏：选图集就从图集开始，选图片列表就从图片开始。
