@@ -6,7 +6,10 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
@@ -321,6 +324,20 @@ private fun SettingsMain(
     val report by viewModel.scanReport.collectAsState()
     val context = LocalContext.current
 
+    // ── 删除方式（系统删除 / 应用内删除）──
+    val inAppDelete by viewModel.inAppDelete.collectAsState()
+    // 从系统授权页返回、或请求完运行时权限后，用 launcher 回调直接把开关切到「应用内删除」
+    val allFilesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        if (hasInAppDeletePermission(context)) viewModel.setInAppDelete(true)
+    }
+    val writePermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) viewModel.setInAppDelete(true)
+    }
+
     ScalingScrollColumn(
         crownEvents = crownEvents,
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -419,6 +436,50 @@ private fun SettingsMain(
                 else "关 · 恢复系统默认（右划可能直接退出）",
                 onClick = { viewModel.setUseSystemBack(!useSystemBack) },
                 itemKey = "row_sysback"
+            )
+        }
+        item(key = "row_delete_mode") {
+            SettingButton(
+                icon = if (inAppDelete) Icons.Filled.DeleteForever else Icons.Filled.Delete,
+                title = "删除方式",
+                subtitle = if (inAppDelete)
+                    "应用内删除 · 直接删除，不弹系统确认窗"
+                else
+                    "系统删除 · 弹系统确认窗，无需权限",
+                onClick = {
+                    if (inAppDelete) {
+                        // 已开启：点一下切回系统删除
+                        viewModel.setInAppDelete(false)
+                    } else if (hasInAppDeletePermission(context)) {
+                        viewModel.setInAppDelete(true)
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        // Android 11+：需要「所有文件访问权限」，跳到系统授权页
+                        val intent = Intent(
+                            android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                            Uri.parse("package:${context.packageName}")
+                        )
+                        val ok = runCatching { allFilesLauncher.launch(intent) }.isSuccess
+                        if (!ok) {
+                            runCatching {
+                                allFilesLauncher.launch(Intent(
+                                    android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION
+                                ))
+                            }.onFailure {
+                                Toast.makeText(context, "无法打开权限设置页", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        Toast.makeText(
+                            context,
+                            "Android 10 不支持应用内删除，请使用系统删除",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        // Android 9 及以下：请求 WRITE_EXTERNAL_STORAGE
+                        writePermLauncher.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    }
+                },
+                itemKey = "row_delete_mode"
             )
         }
 
@@ -1627,3 +1688,18 @@ private fun Modifier.settingItem(key: String, scale: Boolean = true): Modifier {
 private fun formatSpeed(speed: Float): String =
     if (speed < 1f) String.format(java.util.Locale.US, "%.2f", speed)
     else String.format(java.util.Locale.US, "%.1f", speed)
+
+/**
+ * 「应用内删除」需要的权限：
+ * - Android 11+：所有文件访问权限（MANAGE_EXTERNAL_STORAGE），才能直接删 MediaStore 里的照片；
+ * - Android 10 及以下：WRITE_EXTERNAL_STORAGE 运行时权限。
+ * 默认的系统删除走 createDeleteRequest，不需要这里的任何权限。
+ */
+private fun hasInAppDeletePermission(context: Context): Boolean =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
+    } else {
+        androidx.core.content.ContextCompat.checkSelfPermission(
+            context, android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }

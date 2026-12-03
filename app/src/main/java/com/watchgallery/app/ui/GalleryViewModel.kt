@@ -277,6 +277,22 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         if (_currentPage.value != p) _currentPage.value = p
     }
 
+    /**
+     * 删除方式（默认关 = 系统删除）。
+     * 关：走 MediaStore.createDeleteRequest，拉起系统「删除这些照片？」确认弹窗，由系统删除，
+     *     应用不需要任何写权限；
+     * 开：应用内直接删（ContentResolver.delete / File.delete），不弹系统确认窗，
+     *     但需要「所有文件访问权限」（Android 11+）或 WRITE_EXTERNAL_STORAGE（Android 10-）。
+     */
+    private val _inAppDelete = MutableStateFlow(prefs.getBoolean("in_app_delete", false))
+    val inAppDelete: StateFlow<Boolean> = _inAppDelete
+
+    fun setInAppDelete(on: Boolean) {
+        if (_inAppDelete.value == on) return
+        _inAppDelete.value = on
+        prefs.edit().putBoolean("in_app_delete", on).apply()
+    }
+
     /** 隐藏过滤后的全部照片：两种浏览方式、大图翻页、文件夹树都基于它
      *  （软删除的照片原图仍在扫描结果里，这里按 uri 一并隐藏） */
     private val visiblePhotos: StateFlow<List<Photo>> =
@@ -683,9 +699,21 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteTrashForever(photos: List<Photo>) {
         if (photos.isEmpty()) return
         val softUris = trashRepo.softDeleteUris(photos)
-        val sender = if (softUris.isNotEmpty()) repo.createSystemDeleteRequest(softUris) else null
         pendingForeverPhotos = photos
         pendingForeverMode = true
+        if (_inAppDelete.value) {
+            // 应用内删除：旧软删项的原图也直接删，不弹系统确认窗
+            viewModelScope.launch {
+                if (softUris.isNotEmpty()) {
+                    val want = softUris.map { it.toString() }.toSet()
+                    val targets = _allPhotos.value.filter { it.uri.toString() in want }
+                    if (targets.isNotEmpty()) repo.deletePhotos(targets)
+                }
+                finishTrashForever()
+            }
+            return
+        }
+        val sender = if (softUris.isNotEmpty()) repo.createSystemDeleteRequest(softUris) else null
         if (sender != null) {
             _deleteRequest.value = SystemDeleteRequest(sender, ++deleteRequestId)
         } else {
@@ -790,15 +818,22 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             pendingTrashNames = backup.names
-            val plan = repo.buildDeletePlan(targets)
-            pendingPrivate = plan.privatePhotos
-            val sender = repo.createSystemDeleteRequest(plan.mediaUris)
-            if (sender != null) {
-                _deleteRequest.value = SystemDeleteRequest(sender, ++deleteRequestId)
-            } else {
-                // 旧系统/无系统弹窗或全是私有图：直接真删（含 MediaStore 与私有文件）
+            if (_inAppDelete.value) {
+                // 应用内删除：不拉起系统确认窗，直接 ContentResolver.delete / File.delete。
+                // 需要在设置里授予「所有文件访问权限」，否则会删不掉（下面 doDelete 会提示）。
                 pendingPrivate = emptyList()
                 doDelete(targets)
+            } else {
+                val plan = repo.buildDeletePlan(targets)
+                pendingPrivate = plan.privatePhotos
+                val sender = repo.createSystemDeleteRequest(plan.mediaUris)
+                if (sender != null) {
+                    _deleteRequest.value = SystemDeleteRequest(sender, ++deleteRequestId)
+                } else {
+                    // 旧系统/无系统弹窗或全是私有图：直接真删（含 MediaStore 与私有文件）
+                    pendingPrivate = emptyList()
+                    doDelete(targets)
+                }
             }
         }
     }
@@ -883,7 +918,9 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             } else {
                 // 一张都没删掉：回滚备份，提示失败
                 trashRepo.rollback(pendingTrashNames)
-                _deleteToast.value = "删除失败"
+                _deleteToast.value = if (_inAppDelete.value)
+                    "删除失败：请到设置授予「所有文件访问权限」后重试"
+                else "删除失败"
                 pendingFolderDelete = null
             }
             pendingTrashNames = emptyList()
