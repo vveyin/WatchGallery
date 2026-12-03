@@ -6,6 +6,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -49,6 +50,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 
 /**
  * 手表上的弹窗容器。
@@ -224,6 +227,41 @@ private fun RowScope.DialogAction(
         ) {
             Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
         }
+    }
+}
+
+/**
+ * 「详细信息」弹窗 —— 看图页与图集详情**共用这一份**。
+ *
+ * 面板是圆内最大正方形（0.70 × 短边），内容再多也不会被表框切掉。
+ * 内容超出面板时，除了手指拖动，**表冠也能滚** —— 手表上手指被表框挡着，
+ * 用表冠看靠下的字段更顺手。这也是图集信息接上表冠的地方：
+ * 以前图集那个弹窗自己拼了个 WatchDialog，没接 crownEvents，所以转表冠毫无反应。
+ *
+ * embedded = true：留在本 Activity 窗口内，表冠 MotionEvent 才会走
+ * MainActivity 的「表冠适配」双模式解析（独立 Dialog 窗口收不到）。
+ *
+ * @param rows 一行一项「标签 → 值」，顺序即显示顺序
+ */
+@Composable
+fun InfoDialog(
+    title: String,
+    rows: List<Pair<String, String>>,
+    onClose: () -> Unit,
+    crownEvents: Flow<Float> = emptyFlow(),
+    crownEnabled: () -> Boolean = { true }
+) {
+    val scroll = rememberScrollState()
+    CrownScroll(crownEvents, enabled = crownEnabled) { step -> scroll.scrollBy(step) }
+    WatchDialog(
+        onDismiss = onClose,
+        title = title,
+        cancelLabel = "关闭",
+        onCancel = onClose,
+        scrollState = scroll,
+        embedded = true
+    ) {
+        rows.forEach { (label, value) -> DialogLine(label, value) }
     }
 }
 

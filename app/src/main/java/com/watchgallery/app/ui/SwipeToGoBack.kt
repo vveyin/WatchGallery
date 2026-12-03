@@ -10,7 +10,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -38,13 +42,17 @@ import kotlin.math.abs
  * @param offsetX 可选的外部水平进度状态（0=顶层铺满，widthPx=顶层完全划走）。
  *  传入时，外部（例如常驻的相册/回收站底层）可读取它做同款跟手缩放/透明，
  *  实现与设置页二级菜单一致的「底层跟手缓动」；不传则容器内部自建，行为与以前一致。
+ * @param animateEnter 进这一屏时播一遍「从右侧推入」：顶层从屏幕右缘滑进来，
+ *  底层（[backContent]）同时从缩小变暗的状态放大回正 —— 就是右划返回的**逆向预览**。
+ *  文件夹详情、图集详情都靠它拿到同一个入场动画（同一个容器 = 同一套曲线）。
  */
 @Composable
 fun SwipeBackContainer(
     onBack: () -> Unit,
     backContent: @Composable () -> Unit,
     content: @Composable () -> Unit,
-    offsetX: Animatable<Float, AnimationVector1D>? = null
+    offsetX: Animatable<Float, AnimationVector1D>? = null,
+    animateEnter: Boolean = false
 ) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -57,6 +65,17 @@ fun SwipeBackContainer(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val widthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
 
+        // 入场：先把顶层摆到屏幕右缘外，再滑回 0，底层同步从 0.90 放大回正。
+        // entered 之前顶层 alpha 记 0 —— 否则第一帧会以 ox=0 满屏画一次，
+        // 下一帧才跳到右缘，看上去就是「闪一下再滑进来」。
+        var entered by remember { mutableStateOf(!animateEnter) }
+        LaunchedEffect(widthPx, animateEnter) {
+            if (!animateEnter || entered) return@LaunchedEffect
+            ox.snapTo(widthPx)
+            entered = true
+            ox.animateTo(0f, tween(240, easing = FastOutSlowInEasing))
+        }
+
         // 底层：返回后的界面。随手势进度从「缩小 + 左偏 + 变暗」平滑放大回正。
         // 外部若自己画了常驻底层（传了 offsetX），这里通常传空内容即可，
         // 由外部读同一个 ox 做同款变换；此处保留是为了兼容文件夹视图等独立用法。
@@ -64,7 +83,9 @@ fun SwipeBackContainer(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val progress = (ox.value / widthPx).coerceIn(0f, 1f)
+                    // 入场还没定位时按「顶层完全在右缘外」算：底层是全屏正常样子，
+                    // 和紧接着的第一帧连续，不会先闪一下缩小版列表
+                    val progress = if (entered) (ox.value / widthPx).coerceIn(0f, 1f) else 1f
                     // 缓出曲线：手势前半段就有明显层次变化
                     val eased = 1f - (1f - progress) * (1f - progress)
                     val scale = 0.90f + 0.10f * eased
@@ -84,7 +105,8 @@ fun SwipeBackContainer(
                 .graphicsLayer {
                     translationX = ox.value
                     val progress = (ox.value / widthPx).coerceIn(0f, 1f)
-                    alpha = 1f - 0.38f * progress
+                    // 入场还没摆好位置时先不画（见上面的 entered）
+                    alpha = (1f - 0.38f * progress) * if (entered) 1f else 0f
                 }
                 .pointerInput(onBack) {
                     awaitEachGesture {

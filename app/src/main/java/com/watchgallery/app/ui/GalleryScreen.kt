@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -200,10 +201,18 @@ fun GalleryScreen(
     val openCollectionEntry = collectionEntries.firstOrNull { it.id == openCollectionId }
     // 图集详情自己的抽屉（详细信息 / 重命名 / 删除），与设置抽屉同一套跟手升降
     val collectionDrawer = rememberDrawerState(false)
-    // 离开详情页（右划返回 / 删除 / 隐藏）时把抽屉收回去，下次进来是干净的收起态
+    // 图集详情抽屉里的「详细信息」弹窗
+    var showCollectionDetail by remember { mutableStateOf(false) }
+    // 离开详情页（右划返回 / 删除 / 隐藏）时把抽屉收回去、弹窗关掉，
+    // 下次进来是干净的收起态，也不会残留一个悬空的「详细信息」。
     LaunchedEffect(collectionDetail) {
-        if (!collectionDetail) collectionDrawer.snap(false)
+        if (!collectionDetail) {
+            collectionDrawer.snap(false)
+            showCollectionDetail = false
+        }
     }
+    // 图集详情是二级菜单：返回键先退回图集列表，而不是直接退出应用
+    BackHandler(enabled = collectionDetail) { viewModel.closeCollection() }
 
     // 三屏：0 = 图集，1 = 图片，2 = 视频。共同展示开启时只有前两屏（图片里已含视频）。
     // 初始停在「主页设置」选的那一屏：选图集就从图集开始，选图片列表就从图片开始。
@@ -227,6 +236,14 @@ fun GalleryScreen(
         if (pagerState.currentPage != vmPage && vmPage < pageCount) {
             pagerState.animateScrollToPage(vmPage)
         }
+    }
+
+    // 图集页的表冠归属：同一串表冠事件不能既滚抽屉又滚照片网格。
+    // 抽屉露出一点 → 归抽屉；详细信息弹窗打开 → 归弹窗；都没开 → 归网格。
+    val collectionCrown: Flow<Float> =
+        if (pagerState.currentPage == viewModel.PAGE_COLLECTIONS) crownEvents else emptyFlow()
+    val collectionDrawerVisible by remember {
+        derivedStateOf { collectionDrawer.progress.floatValue > 0.002f }
     }
 
     // 缩略图取帧器固定住身份：以前是每次重组都新建一个 lambda 传进列表，
@@ -275,8 +292,6 @@ fun GalleryScreen(
     var collectionMenu by remember { mutableStateOf<CollectionEntry?>(null) }
     var pendingDeleteCollection by remember { mutableStateOf<CollectionEntry?>(null) }
     var renameCollectionTarget by remember { mutableStateOf<CollectionEntry?>(null) }
-    // 图集详情抽屉里的「详细信息」弹窗
-    var showCollectionDetail by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -361,6 +376,8 @@ fun GalleryScreen(
                     when {
                         viewMode == GalleryViewMode.FOLDER && openFolder != null -> SwipeBackContainer(
                             onBack = { viewModel.closeFolder() },
+                            // 与文件夹详情同款：从右缘推入，底层列表同步放大回正
+                            animateEnter = true,
                             backContent = {
                                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                                     FolderList(
@@ -464,6 +481,8 @@ fun GalleryScreen(
                         // 已打开某个视频文件夹：显示该目录的视频网格，右划返回文件夹列表
                         viewMode == GalleryViewMode.FOLDER && openVideoFolder != null -> SwipeBackContainer(
                             onBack = { viewModel.closeVideoFolder() },
+                            // 与文件夹详情同款：从右缘推入，底层列表同步放大回正
+                            animateEnter = true,
                             backContent = {
                                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                                     FolderList(
@@ -570,6 +589,8 @@ fun GalleryScreen(
                     if (openCollectionId != null) {
                         SwipeBackContainer(
                             onBack = { viewModel.closeCollection() },
+                            // 与文件夹详情同款：从右缘推入，底层列表同步放大回正
+                            animateEnter = true,
                             backContent = {
                                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                                     CollectionList(
@@ -585,7 +606,9 @@ fun GalleryScreen(
                             },
                             content = {
                                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-                                    if (collectionPhotos.isEmpty()) {
+                                    // 用「图集条目里记的张数」兜一层：切进来那一帧照片列表
+                                    // 还没算完（StateFlow 才刚 emit），只看 isEmpty() 会闪一下「图集为空」。
+                                    if (collectionPhotos.isEmpty() && (openCollectionEntry?.count ?: 0) == 0) {
                                         // 空图集：明确说「图集为空」，再告诉用户照片从哪儿进来
                                         FolderHint("图集为空\n在大图抽屉点「加入图集」可以把照片放进来\n底部上滑还能重命名或删除这个图集")
                                     } else {
@@ -593,7 +616,9 @@ fun GalleryScreen(
                                             items = collectionPhotos,
                                             columns = gridColumns,
                                             onColumnsChanged = { viewModel.setGridColumns(it) },
-                                            crownEvents = if (pagerState.currentPage == viewModel.PAGE_COLLECTIONS) crownEvents else emptyFlow(),
+                                            // 抽屉 / 详细信息弹窗开着时让出表冠，否则转一下会同时滚两处
+                                            crownEvents = if (collectionDrawerVisible || showCollectionDetail) emptyFlow()
+                                            else collectionCrown,
                                             animateGifs = animateGifs,
                                             showNames = showPhotoNames,
                                             hasMore = false,
@@ -661,28 +686,76 @@ fun GalleryScreen(
                     }
                 }
 
-                // ── 图集详情自己的抽屉：详细信息 / 重命名 / 删除 ──
-                // 只在这一屏出现；设置抽屉的底部把手此时已经让开（见 MainActivity）。
+                // ── 图集详情自己的抽屉：详细信息 / 重命名 / 删除图集 ──
+                // 和看图抽屉是**同一份实现**（[ActionDrawer]）：同一条把手、同一张玻璃面板、
+                // 同样可表冠滚动的缩放列表 —— 只是按钮换成图集这三个。
+                // 只在这一屏出现；设置抽屉的底部把手此时整条隐藏（见 MainActivity）。
                 if (collectionDetail) {
-                    CollectionDrawerOverlay(
+                    ActionDrawer(
                         state = collectionDrawer,
-                        entry = openCollectionEntry,
-                        photoCount = collectionPhotos.size,
+                        title = openCollectionEntry?.let { "${it.name} · ${collectionPhotos.size} 张照片" }
+                            ?: "图集",
                         blurEnabled = blurEnabled,
-                        onOpenChanged = { viewModel.setCollectionDrawerOpen(it) },
-                        onDetails = {
-                            collectionDrawer.close()
-                            showCollectionDetail = true
-                        },
-                        onRename = {
-                            collectionDrawer.close()
-                            openCollectionEntry?.let { renameCollectionTarget = it }
-                        },
-                        onDelete = {
-                            collectionDrawer.close()
-                            openCollectionEntry?.let { pendingDeleteCollection = it }
+                        // 糊的是相册自己那张图（不是大图通道），与设置抽屉同一通道
+                        channel = BlurBackdrop.Channel.GALLERY,
+                        crownEvents = collectionCrown,
+                        // 详细信息弹窗开着时把表冠让给它
+                        crownEnabled = { !showCollectionDetail }
+                    ) {
+                        item(key = "collection_detail") {
+                            OutlinedButton(
+                                onClick = { showCollectionDetail = true },
+                                modifier = Modifier
+                                    .widthIn(min = 118.dp)
+                                    .height(34.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp)
+                            ) {
+                                Icon(Icons.Filled.Info, null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("详细信息", style = MaterialTheme.typography.labelMedium)
+                            }
                         }
-                    )
+
+                        item(key = "collection_rename") {
+                            OutlinedButton(
+                                onClick = {
+                                    collectionDrawer.close()
+                                    openCollectionEntry?.let { renameCollectionTarget = it }
+                                },
+                                modifier = Modifier
+                                    .widthIn(min = 118.dp)
+                                    .height(34.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.DriveFileRenameOutline, null,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("重命名", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+
+                        item(key = "collection_delete") {
+                            OutlinedButton(
+                                onClick = {
+                                    collectionDrawer.close()
+                                    openCollectionEntry?.let { pendingDeleteCollection = it }
+                                },
+                                modifier = Modifier
+                                    .widthIn(min = 118.dp)
+                                    .height(34.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error
+                                )
+                            ) {
+                                Icon(Icons.Filled.Delete, null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("删除图集", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -845,12 +918,25 @@ fun GalleryScreen(
             )
         }
 
-        // 图集详情抽屉里的「详细信息」
+        // 图集详情抽屉里的「详细信息」：**复用看图页那个弹窗**，
+        // 同一套「标签 → 值」排版、同一块圆内正方形面板、同样能用表冠往下滚。
         if (showCollectionDetail) {
-            CollectionDetailDialog(
-                entry = openCollectionEntry,
-                photoCount = collectionPhotos.size,
-                onClose = { showCollectionDetail = false }
+            val createdAt = remember(openCollectionEntry?.createdAt) {
+                val ts = openCollectionEntry?.createdAt ?: 0L
+                if (ts <= 0L) "—"
+                else SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(ts))
+            }
+            InfoDialog(
+                title = "详细信息",
+                rows = listOf(
+                    "名称" to (openCollectionEntry?.name ?: "图集"),
+                    "照片" to "${collectionPhotos.size} 张",
+                    "创建于" to createdAt,
+                    "说明" to "图集只是分类，照片仍在原来的文件夹"
+                ),
+                onClose = { showCollectionDetail = false },
+                crownEvents = collectionCrown,
+                crownEnabled = { true }
             )
         }
 
@@ -1879,212 +1965,6 @@ private fun FolderMenuAction(
             color = tint,
             maxLines = 1
         )
-    }
-}
-
-/**
- * 图集详情自己的底部抽屉：详细信息 / 重命名 / 删除。
- *
- * 只是把「长按图集」那套操作搬到详情页里 —— 用户进了图集之后想改名或删掉它，
- * 不必先退出去再长按。跟设置抽屉、大图抽屉共用同一套 [DrawerState]：
- * 底部的把手跟着手指升降，背板是同一张毛玻璃（gallery 通道），面板自身透明。
- *
- * 高度刻意压到「三个操作 + 一行标题」的尺寸，不铺满整屏：这是一张操作单，
- * 不该把下面的照片全遮住。
- */
-@Composable
-private fun CollectionDrawerOverlay(
-    state: DrawerState,
-    entry: CollectionEntry?,
-    photoCount: Int,
-    blurEnabled: Boolean,
-    onOpenChanged: (Boolean) -> Unit,
-    onDetails: () -> Unit,
-    onRename: () -> Unit,
-    onDelete: () -> Unit
-) {
-    val density = LocalDensity.current
-    val cfg = LocalConfiguration.current
-    // 面板高度：小表盘上再收一点，保证最下面的「删除」不被表框切掉
-    val panelHeight = minOf(184.dp, cfg.screenHeightDp.dp - 12.dp)
-    val panelPx = with(density) { panelHeight.toPx() }
-    val cornerPx = with(density) { 18.dp.toPx() }
-    val view = LocalView.current
-    val window = remember(view) { view.context.findHostActivity()?.window }
-
-    // 吸附动画：和设置抽屉同一条协程
-    DrawerSettle(state)
-
-    // 露出 / 收起时通知毛玻璃通道（与设置抽屉共用 gallery 通道），
-    // 同时把状态广播出去：主界面据此把底部索引条淡掉 —— 索引条画在设置抽屉那一层，
-    // 层级比这张面板高，不淡掉就会浮在面板上面。
-    val open by remember { derivedStateOf { state.progress.floatValue > 0.01f } }
-    var everOpened by remember { mutableStateOf(false) }
-    LaunchedEffect(open) {
-        onOpenChanged(open)
-        if (open) {
-            everOpened = true
-        } else if (everOpened) {
-            BlurBackdrop.setCovered(false)
-            if (blurEnabled && window != null) BlurBackdrop.refreshSoon(window, 120)
-        }
-    }
-    // 离开这一屏（删掉图集 / 右划退出去）时把广播复位，避免索引条一直停在被淡掉的状态
-    DisposableEffect(Unit) {
-        onDispose { onOpenChanged(false) }
-    }
-
-    Box(Modifier.fillMaxSize()) {
-        // 打开时点空白处收起：顺带挡住下面网格的点击（否则会把抽屉带着一起点进大图）
-        if (open) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { state.close() }
-            )
-        }
-
-        // 玻璃背板：固定在屏幕底部，只露出面板盖住的那一块（与设置抽屉同款）
-        BlurBand(
-            heightPx = { state.progress.floatValue * panelPx },
-            dim = 0.45f,
-            cornerRadiusPx = cornerPx,
-            solidColor = if (blurEnabled) null else MaterialTheme.colorScheme.surface
-        )
-
-        // 收起态的把手热区：上滑拉起抽屉。
-        // 这里**不画**自己的白线 —— 主界面的底部索引条本来就停在同一位置（图集详情仍算主页），
-        // 两根线叠在一起会变成一根粗线；只把这块手势区接过来即可。
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(46.dp)
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        // 按下先抓一帧干净背景（此刻面板还在屏幕外）
-                        if (blurEnabled && window != null) {
-                            BlurBackdrop.setCovered(false)
-                            BlurBackdrop.capture(window)
-                        }
-                        awaitDrawerDrag(
-                            state = state,
-                            down = down,
-                            travelPx = panelPx,
-                            slopPx = with(density) { 6.dp.toPx() },
-                            onClaimed = { BlurBackdrop.setCovered(true) }
-                        )
-                    }
-                }
-        )
-
-        // 面板：整块透明玻璃，靠 translationY 升降
-        Surface(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(panelHeight)
-                .graphicsLayer { translationY = (1f - state.progress.floatValue) * panelPx },
-            color = if (blurEnabled) Color.Transparent else MaterialTheme.colorScheme.surface,
-            tonalElevation = 0.dp,
-            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
-        ) {
-            Column(Modifier.fillMaxSize()) {
-                // 顶部把手：下滑收起
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(24.dp)
-                        .pointerInput(Unit) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                awaitDrawerDrag(
-                                    state = state,
-                                    down = down,
-                                    travelPx = panelPx,
-                                    slopPx = with(density) { 6.dp.toPx() }
-                                )
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        Modifier
-                            .width(40.dp)
-                            .height(3.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.55f))
-                    )
-                }
-
-                Text(
-                    "${entry?.name ?: "图集"} · ${photoCount} 张照片",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 2.dp)
-                )
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(horizontal = 12.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    FolderMenuAction(
-                        icon = Icons.Filled.Info,
-                        label = "详细信息",
-                        onClick = onDetails
-                    )
-                    FolderMenuAction(
-                        icon = Icons.Filled.DriveFileRenameOutline,
-                        label = "重命名",
-                        onClick = onRename
-                    )
-                    FolderMenuAction(
-                        icon = Icons.Filled.Delete,
-                        label = "删除图集",
-                        danger = true,
-                        onClick = onDelete
-                    )
-                    Spacer(Modifier.height(4.dp))
-                }
-            }
-        }
-    }
-}
-
-/** 图集「详细信息」：名称 / 张数 / 创建时间，与图片的详细信息弹窗同一套排版 */
-@Composable
-private fun CollectionDetailDialog(
-    entry: CollectionEntry?,
-    photoCount: Int,
-    onClose: () -> Unit
-) {
-    val created = remember(entry?.createdAt) {
-        val ts = entry?.createdAt ?: 0L
-        if (ts <= 0L) "—"
-        else SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(ts))
-    }
-    WatchDialog(
-        onDismiss = onClose,
-        title = "图集信息",
-        cancelLabel = "关闭",
-        onCancel = onClose
-    ) {
-        DialogLine("名称", entry?.name ?: "图集")
-        DialogLine("照片", "$photoCount 张")
-        DialogLine("创建于", created)
-        DialogLine("说明", "图集只是分类，照片仍在原来的文件夹")
     }
 }
 

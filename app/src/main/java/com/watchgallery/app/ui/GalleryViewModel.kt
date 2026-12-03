@@ -362,22 +362,6 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun closeCollection() {
         _openCollection.value = null
-        _collectionDrawerOpen.value = false
-    }
-
-    /**
-     * 图集详情的抽屉是否露出。
-     *
-     * 图集详情那一屏的底部抽屉归图集自己（详细信息 / 重命名 / 删除），
-     * 但底部索引条是主界面设置抽屉画的、层级在图集之上 ——
-     * 抽屉一升起来，索引条就会浮在面板上。所以把它打开的状态广播出去，
-     * 让主界面把索引条按同一套节奏淡掉（收起后再淡回来）。
-     */
-    private val _collectionDrawerOpen = MutableStateFlow(false)
-    val collectionDrawerOpen: StateFlow<Boolean> = _collectionDrawerOpen
-
-    fun setCollectionDrawerOpen(open: Boolean) {
-        if (_collectionDrawerOpen.value != open) _collectionDrawerOpen.value = open
     }
 
     /** 当前打开的图集名（详情页标题用） */

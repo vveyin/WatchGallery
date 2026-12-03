@@ -291,10 +291,9 @@ private fun AppNavigation(
     val blurBackdrop by viewModel.blurBackdrop.collectAsState()
     val animateGifs by viewModel.animateGifs.collectAsState()
     val mixedMedia by viewModel.mixedMedia.collectAsState()
-    // 图集详情是否打开：打开后底部把手让给图集自己的抽屉（详细信息 / 重命名 / 删除）
+    // 图集详情是否打开。打开后这一屏算「二级菜单」：
+    // 底部索引条整条隐藏（不再显示还有几屏可翻），上滑手势交给图集自己的抽屉。
     val openCollectionId by viewModel.openCollection.collectAsState()
-    // 图集详情抽屉是否已经露出来：露出来时底部索引条要让开（它在图集层之上，否则会浮在面板上）
-    val collectionDrawerOpen by viewModel.collectionDrawerOpen.collectAsState()
     // 翻页进度刻意不用 collectAsState 收集：它滑动时每帧都在变，一旦在这里读取，
     // 整个界面（相册两屏 + 设置抽屉）就会跟着每帧重组，滑起来明显发卡。
     // 交给索引条在绘制阶段去读（见 SettingsDrawer 的 PageIndicator），只重绘不重组。
@@ -465,10 +464,10 @@ private fun AppNavigation(
     // 现在节点常驻、只改 alpha：进大图淡出；右划返回时按**手指进度**实时浮现，
     // 而不是等返回完成才突然出现。整条在绘制阶段读，不引起任何重组。
     val navBarAlpha = remember { Animatable(1f) }
-    // 图集详情不算「离开主页」：索引条留在原位，只是手势交给图集自己的抽屉；
-    // 等那个抽屉真的升起来（collectionDrawerOpen）才淡出，收起后再淡回来。
+    // 图集详情算「离开主页」：进去之后底部索引条整条隐藏（用户明确要求去掉），
+    // 退回图集列表再淡回来 —— 和左划切到别的屏不是一回事。
     val onGalleryHome = current is Screen.Gallery && !settingsOpen &&
-        !selectionMode && !collectionDrawerOpen
+        !selectionMode && openCollectionId == null
     LaunchedEffect(onGalleryHome) {
         navBarAlpha.animateTo(
             if (onGalleryHome) 1f else 0f,
@@ -779,7 +778,8 @@ private fun AppNavigation(
             // 三屏：图集 / 图片 / 视频；共同展示时是图集 / 图片（含视频）两屏
             pageCount = if (mixedMedia) 2 else 3,
             pageProgress = pageProgressProvider,
-            handleAlpha = { navBarAlpha.value },
+            // 图集详情里整条索引条都不画：那一屏是二级菜单，底部只留图集抽屉的把手
+            handleAlpha = { if (openCollectionId != null) 0f else navBarAlpha.value },
             // 进图集详情时底部让给图集自己的抽屉；看图 / 多选 / 设置展开时也不接管
             handleEnabled = !settingsOpen && current is Screen.Gallery &&
                 !selectionMode && openCollectionId == null,

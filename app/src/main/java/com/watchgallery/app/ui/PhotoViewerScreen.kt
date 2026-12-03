@@ -115,8 +115,8 @@ import kotlin.math.sqrt
  */
 private const val TOP_TIER_LONG = 3600f
 
-/** 抽屉收起时，屏幕底部用于「上滑拉起抽屉」的把手区高度 */
-private val HandleZone = 38.dp
+/** 抽屉收起时，屏幕底部用于「上滑拉起抽屉」的把手区高度（与 ActionDrawer 同一常量） */
+private val HandleZone = ActionDrawerHandleZone
 
 /** 翻页触发比例：拖动超过屏高的这个比例就切到相邻一张 */
 private const val PAGE_THRESHOLD = 0.16f
@@ -292,8 +292,8 @@ fun PhotoViewerScreen(
     }
 
     // ── 抽屉：0 = 收起，1 = 铺满（三处抽屉统一用 DrawerState）──
+    // 吸附协程与「遮挡门」都由 ActionDrawer 内部统一管理，这里只留状态。
     val drawer = rememberDrawerState(false)
-    DrawerSettle(drawer)
     // 用 derivedStateOf 而不是直接读 progress：后者会让整个大图页在拖动的每一帧重组
     val drawerOpen by remember { derivedStateOf { drawer.progress.floatValue > 0.5f } }
     // 缩放档位：只有跨档才重组（否则每一帧缩放都会重算 ImageRequest）
@@ -307,16 +307,9 @@ fun PhotoViewerScreen(
         }
     }
 
-    // 抽屉只要露出一点就不许抓图，否则几帧之后「编辑」按钮就被糊进背景里了
+    // 抽屉只要露出一点就不许抓图，否则几帧之后「编辑」按钮就被糊进背景里了。
+    // （真正的 setCovered / 刷新在 ActionDrawer 里做，这里只用于表冠归属判定）
     val drawerVisible by remember { derivedStateOf { drawer.progress.floatValue > 0.002f } }
-    LaunchedEffect(drawerVisible) {
-        if (drawerVisible) {
-            BlurBackdrop.setCovered(true, BlurBackdrop.Channel.VIEWER)
-        } else {
-            BlurBackdrop.setCovered(false, BlurBackdrop.Channel.VIEWER)
-            if (blurEnabled && window != null) BlurBackdrop.refreshSoon(window, 80, BlurBackdrop.Channel.VIEWER)
-        }
-    }
 
     // 进页面时抽屉是收起的：等大图解码并画出来，拍一张干净的底图（只喂 viewer 通道，不碰相册背景）
     LaunchedEffect(Unit) {
@@ -705,259 +698,160 @@ fun PhotoViewerScreen(
                 }
             }
 
-            // ── 收起状态：底部把手，从这里上滑拉起抽屉 ──
-            // ⚠️ 这个节点必须**常驻**：以前写成 `if (!drawerOpen)`，手指正拉到一半、
-            // progress 刚过 0.5 时它被移出组合，指针协程随之取消 —— release() 不执行、
-            // dragging 一直是 true，吸附协程直接 return，抽屉就冻在屏幕中间，
-            // 非得再拉一下才继续。现在只用 alpha 隐藏，节点永远在树上。
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(HandleZone)
-                    .graphicsLayer { alpha = (1f - drawer.progress.floatValue).coerceIn(0f, 1f) }
-                    .pointerInput(Unit) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            // 按下就抓一帧：抽屉还在屏幕外，拍到的是干净的大图（viewer 通道独立）
-                            if (blurEnabled && window != null) BlurBackdrop.capture(window, BlurBackdrop.Channel.VIEWER)
-                            awaitDrawerDrag(
-                                state = drawer,
-                                down = down,
-                                travelPx = screenH,
-                                slopPx = slopPx
+            // ── 底部抽屉：与图集详情共用同一份实现（ui/ActionDrawer.kt）──
+            // 收起态把手 + 毛玻璃背板 + 整屏高的透明玻璃面板 + 缩放列表都在那里，
+            // 这里只负责「放哪些按钮」。
+            ActionDrawer(
+                state = drawer,
+                title = photo.displayName,
+                blurEnabled = blurEnabled,
+                channel = BlurBackdrop.Channel.VIEWER,
+                crownEvents = crownEvents,
+                crownEnabled = { crownOwnerRef.value == CROWN_OWNER_DRAWER }
+            ) {
+                // 旋转（顺时针 +90°）/ 回原（缩放+平移+旋转复位）：并排两个纯图标按钮，
+                // 作为列表项放在最前面。旋转只作用于当前这张的显示，不落盘。
+                item(key = "viewer_rotate_reset") {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = { rotation = (rotation + 90f) % 360f },
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.RotateRight, "旋转",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(22.dp)
                             )
                         }
-                    },
-                contentAlignment = Alignment.BottomCenter
-            ) {
-                Box(
-                    Modifier
-                        .padding(bottom = 10.dp)
-                        .width(44.dp)
-                        .height(3.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.55f))
-                )
-            }
-
-            // ── 毛玻璃条：固定在屏幕底部，只露出抽屉盖住的那一条 ──
-            if (blurEnabled) {
-                BlurBand(
-                    heightPx = { (drawer.progress.floatValue * screenH).coerceIn(0f, screenH) },
-                    dim = 0.20f,
-                    cornerRadiusPx = with(density) { 18.dp.toPx() },
-                    channel = BlurBackdrop.Channel.VIEWER
-                )
-            }
-
-            // ── 抽屉面板：整屏高，靠 translationY 升降，自身透明（玻璃板）──
-            // 拖拽只挂在顶部把手上（设置抽屉同款），下面的操作做成一个列表：
-            // 这样未来加功能直接往下加 item、超出一屏能滚动，且列表滚动不与抽屉拖拽抢手势。
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(with(density) { screenH.toDp() })
-                    .graphicsLayer { translationY = (1f - drawer.progress.floatValue) * screenH },
-                color = if (blurEnabled) Color.Transparent else MaterialTheme.colorScheme.surface,
-                tonalElevation = 0.dp,
-                shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
-            ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    // 顶部把手：下滑收起抽屉
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(30.dp)
-                            .pointerInput(Unit) {
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = false)
-                                    awaitDrawerDrag(
-                                        state = drawer,
-                                        down = down,
-                                        travelPx = screenH,
-                                        slopPx = with(density) { 8.dp.toPx() }
-                                    )
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            Modifier
-                                .width(40.dp)
-                                .height(3.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.55f))
-                        )
+                        Spacer(Modifier.width(10.dp))
+                        IconButton(
+                            onClick = { resetZoom() },
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.RestartAlt, "回原",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
+                }
 
-                    // ── 顶部一小行：文件名（居中）──
-                    Text(
-                        photo.displayName,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
+                item(key = "viewer_edit") {
+                    Button(
+                        onClick = {
+                            drawer.close()
+                            onEdit(photo)
+                        },
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 14.dp, end = 14.dp, bottom = 6.dp)
-                    )
-
-                    // ── 操作项列表：未来加功能往下加 item 即可，超出一屏可滚动 ──
-                    ScalingScrollColumn(
-                        crownEvents = crownEvents,
-                        crownEnabled = { crownOwnerRef.value == CROWN_OWNER_DRAWER },
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                            .widthIn(min = 118.dp)
+                            .height(38.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp)
                     ) {
-                        // 旋转（顺时针 +90°）/ 回原（缩放+平移+旋转复位）：并排两个纯图标按钮，
-                        // 作为列表项放在最前面。旋转只作用于当前这张的显示，不落盘。
-                        item(key = "viewer_rotate_reset") {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                IconButton(
-                                    onClick = { rotation = (rotation + 90f) % 360f },
-                                    modifier = Modifier.size(38.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Filled.RotateRight, "旋转",
-                                        tint = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                                Spacer(Modifier.width(10.dp))
-                                IconButton(
-                                    onClick = { resetZoom() },
-                                    modifier = Modifier.size(38.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Filled.RestartAlt, "回原",
-                                        tint = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-                        }
+                        Icon(Icons.Filled.Edit, null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("编辑", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
 
-                        item(key = "viewer_edit") {
-                            Button(
-                                onClick = {
-                                    drawer.close()
-                                    onEdit(photo)
-                                },
-                                modifier = Modifier
-                                    .widthIn(min = 118.dp)
-                                    .height(38.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp)
-                            ) {
-                                Icon(Icons.Filled.Edit, null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("编辑", style = MaterialTheme.typography.labelLarge)
-                            }
-                        }
+                item(key = "viewer_detail") {
+                    OutlinedButton(
+                        onClick = { showDetail = true },
+                        modifier = Modifier
+                            .widthIn(min = 118.dp)
+                            .height(34.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp)
+                    ) {
+                        Icon(Icons.Filled.Info, null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("详细信息", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
 
-                        item(key = "viewer_detail") {
-                            OutlinedButton(
-                                onClick = { showDetail = true },
-                                modifier = Modifier
-                                    .widthIn(min = 118.dp)
-                                    .height(34.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp)
-                            ) {
-                                Icon(Icons.Filled.Info, null, modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("详细信息", style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
+                // 加入图集：放在「详细信息」下面一行。
+                // 最近删除里不显示：那里是备份文件（file uri），恢复后 uri 会变，
+                // 记进去的成员会立刻失效。
+                if (!isTrash) item(key = "viewer_collection") {
+                    OutlinedButton(
+                        onClick = {
+                            drawer.close()
+                            showCollectionPicker = true
+                        },
+                        modifier = Modifier
+                            .widthIn(min = 118.dp)
+                            .height(34.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp)
+                    ) {
+                        Icon(Icons.Filled.Collections, null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("加入图集", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
 
-                        // 加入图集：放在「详细信息」下面一行。
-                        // 最近删除里不显示：那里是备份文件（file uri），恢复后 uri 会变，
-                        // 记进去的成员会立刻失效。
-                        if (!isTrash) item(key = "viewer_collection") {
-                            OutlinedButton(
-                                onClick = {
-                                    drawer.close()
-                                    showCollectionPicker = true
-                                },
-                                modifier = Modifier
-                                    .widthIn(min = 118.dp)
-                                    .height(34.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp)
-                            ) {
-                                Icon(Icons.Filled.Collections, null, modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("加入图集", style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
+                item(key = "viewer_rename") {
+                    OutlinedButton(
+                        onClick = {
+                            renameText = photo.displayName.substringBeforeLast('.')
+                            renameTarget = photo
+                        },
+                        modifier = Modifier
+                            .widthIn(min = 118.dp)
+                            .height(34.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.DriveFileRenameOutline, null,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("重命名", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
 
-                        item(key = "viewer_rename") {
-                            OutlinedButton(
-                                onClick = {
-                                    renameText = photo.displayName.substringBeforeLast('.')
-                                    renameTarget = photo
-                                },
-                                modifier = Modifier
-                                    .widthIn(min = 118.dp)
-                                    .height(34.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp)
-                            ) {
-                                Icon(
-                                    Icons.Filled.DriveFileRenameOutline, null,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("重命名", style = MaterialTheme.typography.labelMedium)
-                            }
+                // 最近删除查看大图：删除键上方加「恢复」
+                if (isTrash) {
+                    item(key = "viewer_restore") {
+                        OutlinedButton(
+                            onClick = {
+                                drawer.close()
+                                onRestore(photo)
+                            },
+                            modifier = Modifier
+                                .widthIn(min = 118.dp)
+                                .height(34.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.primary
+                            )
+                        ) {
+                            Icon(
+                                Icons.Filled.RestoreFromTrash, null,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("恢复", style = MaterialTheme.typography.labelMedium)
                         }
+                    }
+                }
 
-                        // 最近删除查看大图：删除键上方加「恢复」
-                        if (isTrash) {
-                            item(key = "viewer_restore") {
-                                OutlinedButton(
-                                    onClick = {
-                                        drawer.close()
-                                        onRestore(photo)
-                                    },
-                                    modifier = Modifier
-                                        .widthIn(min = 118.dp)
-                                        .height(34.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.primary
-                                    )
-                                ) {
-                                    Icon(
-                                        Icons.Filled.RestoreFromTrash, null,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("恢复", style = MaterialTheme.typography.labelMedium)
-                                }
-                            }
-                        }
-
-                        item(key = "viewer_delete") {
-                            OutlinedButton(
-                                onClick = { onDelete(photo) },
-                                modifier = Modifier
-                                    .widthIn(min = 118.dp)
-                                    .height(34.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = MaterialTheme.colorScheme.error
-                                )
-                            ) {
-                                Icon(Icons.Filled.Delete, null, modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("删除", style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
+                item(key = "viewer_delete") {
+                    OutlinedButton(
+                        onClick = { onDelete(photo) },
+                        modifier = Modifier
+                            .widthIn(min = 118.dp)
+                            .height(34.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        )
+                    ) {
+                        Icon(Icons.Filled.Delete, null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("删除", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
@@ -1000,10 +894,8 @@ fun PhotoViewerScreen(
 }
 
 /**
- * 详细信息弹窗：面板是圆内最大正方形（0.70 × 短边），内容再多也不会被表框切掉。
- *
- * 内容超出面板时，除了手指拖动，**表冠也能滚** —— 手表上手指被表框挡着，
- * 用表冠看「文件夹 / 类型」这些靠下的字段更顺手。
+ * 详细信息弹窗：内容与排版交给 [InfoDialog]（与图集详情共用同一份实现），
+ * 这里只负责把 [Photo] 的字段翻译成「标签 → 值」。
  */
 @Composable
 private fun PhotoDetailDialog(
@@ -1024,23 +916,20 @@ private fun PhotoDetailDialog(
             else -> String.format("%.1f MB", photo.size / 1024f / 1024f)
         }
     }
-    val scroll = rememberScrollState()
-    CrownScroll(crownEvents, enabled = crownEnabled) { step -> scroll.scrollBy(step) }
-    WatchDialog(
-        onDismiss = onClose,
+    InfoDialog(
         title = "详细信息",
-        cancelLabel = "关闭",
-        onCancel = onClose,
-        scrollState = scroll,
-        embedded = true   // 留在本 Activity 窗口内，表冠走「表冠适配」双模式解析
-    ) {
-        DialogLine("名称", photo.displayName)
-        DialogLine("尺寸", if (photo.width > 0) "${photo.width} × ${photo.height}" else "—")
-        DialogLine("大小", sizeText)
-        DialogLine("日期", date)
-        DialogLine("文件夹", photo.folderPath.ifBlank { "根目录" })
-        DialogLine("类型", photo.mimeType)
-    }
+        rows = listOf(
+            "名称" to photo.displayName,
+            "尺寸" to if (photo.width > 0) "${photo.width} × ${photo.height}" else "—",
+            "大小" to sizeText,
+            "日期" to date,
+            "文件夹" to photo.folderPath.ifBlank { "根目录" },
+            "类型" to photo.mimeType
+        ),
+        onClose = onClose,
+        crownEvents = crownEvents,
+        crownEnabled = crownEnabled
+    )
 }
 
 /**
