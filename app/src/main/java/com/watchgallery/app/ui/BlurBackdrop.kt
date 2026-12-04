@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -77,6 +78,8 @@ object BlurBackdrop {
         var refreshing = false
         var pending = false
         var covered = false
+        /** 背景内容变了但此刻被抽屉盖着、抓不到干净帧：记一笔，露出后立刻补抓。 */
+        var dirty = false
         var pendingRefresh: Runnable? = null
         var lastWindow: java.lang.ref.WeakReference<Window>? = null
         fun publish(img: ImageBitmap) { image = img; generation++ }
@@ -175,7 +178,30 @@ object BlurBackdrop {
         if (value) {
             s.pendingRefresh?.let { main.removeCallbacks(it) }
             s.pendingRefresh = null
+        } else if (s.dirty) {
+            // 抽屉刚收起、画面重新干净：把之前欠下的那帧补上。
+            // 必须清标记再抓，且延迟一点等抽屉动画位移结束，避免抓到残留面板。
+            s.dirty = false
+            s.lastWindow?.get()?.let { refreshSoon(it, 120, channel) }
         }
+    }
+
+    /**
+     * 「底层画面变了，背景要刷新」的通用入口。
+     *
+     * 与 [refreshSoon] 的区别：本方法不要求调用方保证当前画面干净——
+     *  - 若该通道此刻没被抽屉盖住：立即（短延时）抓一帧；
+     *  - 若正被抽屉盖着（覆盖不了干净帧）：只记一个 [dirty]，等抽屉收起时
+     *    [setCovered] 会自动补抓。这样设置里改排序/显示方式、看图里旋转/回原
+     *    这类「抽屉还开着但底层已变」的操作，也能在抽屉收起后立刻看到新背景。
+     */
+    fun requestRefresh(channel: Channel = Channel.GALLERY) {
+        val s = slot(channel)
+        if (s.covered) {
+            s.dirty = true
+            return
+        }
+        s.lastWindow?.get()?.let { refreshSoon(it, 100, channel) }
     }
 
     /** 延时刷新。同一通道、同一时刻只保留最后一个请求，避免连拖时排一长串抓图。 */
@@ -341,6 +367,90 @@ object BlurBackdrop {
             cont.resume(out)
         }
     }
+
+    /**
+     * 按「当前照片 + 旋转角」重合成一张糊背景并直接发布到指定通道，**绕开抓屏门**。
+     *
+     * 用途：大图抽屉里点「旋转 / 回原」时抽屉是展开的（covered=true），capture 会被拒，
+     * 但背景里的那张图必须立刻跟着转。这里不抓屏，直接用 Coil 解码这张照片的小图，
+     * 按 ContentScale.Fit + 旋转角算它在屏幕上的矩形，复用 [blurScreenAsync] 合成再发布。
+     * 因为是异步生成、结果直接写 image，抽屉面板不会被糊进去。
+     *
+     * @param rotationDeg 顺时针旋转角（0/90/180/270）
+     */
+    fun refreshViewerWithRotation(
+        context: Context,
+        uri: Uri,
+        screenW: Int,
+        screenH: Int,
+        rotationDeg: Float
+    ) {
+        val app = appContext ?: context.applicationContext
+        // 后台解码 + 合成 + 模糊，结果直接写 image（不经抓屏，不受 covered 门限制）
+        worker.execute {
+            runCatching {
+                // BitmapFactory 两步法：先读边界，按屏幕尺寸算采样率，避免大图 OOM
+                val target = screenW.coerceAtLeast(64)
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                app.contentResolver.openInputStream(uri)?.use {
+                    android.graphics.BitmapFactory.decodeStream(it, null, bounds)
+                }
+                var sample = 1
+                val side = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+                while (side / (sample * 2) >= target) sample *= 2
+                val opts = android.graphics.BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                val raw = app.contentResolver.openInputStream(uri)?.use {
+                    android.graphics.BitmapFactory.decodeStream(it, null, opts)
+                } ?: return@runCatching null
+                blurRotatedSync(raw, screenW, screenH, rotationDeg)
+            }.getOrNull()?.let { img ->
+                main.post { slot(Channel.VIEWER).publish(img) }
+            }
+        }
+    }
+
+    /**
+     * 把源图按「ContentScale.Fit + 旋转角」铺到整屏黑底再模糊。
+     * 旋转用 Matrix 围绕图片中心做，和查看大图的 rotationZ（TransformOrigin 0.5,0.5）一致。
+     */
+    private fun blurRotatedSync(
+        src: Bitmap,
+        screenW: Int,
+        screenH: Int,
+        rotationDeg: Float
+    ): androidx.compose.ui.graphics.ImageBitmap? = runCatching {
+        val w = (screenW / DOWNSCALE).coerceAtLeast(16)
+        val h = (screenH / DOWNSCALE).coerceAtLeast(16)
+        val composed = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(composed)
+        canvas.drawColor(android.graphics.Color.BLACK)
+        val quarter = ((rotationDeg % 360f) + 360f) % 360f
+
+        // 1) 先把源图按旋转角旋正（围绕中心），得到朝向正确的图
+        val rot = android.graphics.Matrix().apply {
+            setRotate(quarter, src.width / 2f, src.height / 2f)
+        }
+        val oriented = Bitmap.createBitmap(src, 0, 0, src.width, src.height, rot, true)
+        // 2) 再把朝向正确的图按 Fit 居中画到小尺寸合成图（等价 ContentScale.Fit）
+        val k = w.toFloat() / screenW.coerceAtLeast(1).toFloat()
+        val fit = minOf(
+            screenW.toFloat() / oriented.width.coerceAtLeast(1),
+            screenH.toFloat() / oriented.height.coerceAtLeast(1)
+        )
+        val dw = oriented.width * fit * k
+        val dh = oriented.height * fit * k
+        val dst = android.graphics.RectF((w - dw) / 2f, (h - dh) / 2f, (w + dw) / 2f, (h + dh) / 2f)
+        canvas.drawBitmap(
+            oriented, null, dst,
+            android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+        )
+        val blurred = runCatching { renderScriptBlur(composed) }
+            .getOrElse { runCatching { stackBlur(composed, 8) }.getOrElse { composed } }
+        blurred.asImageBitmap()
+    }.getOrNull()
 
     /** 由 App 启动时注入 applicationContext（避免每张图都问一遍）。 */
     var appContext: Context? = null

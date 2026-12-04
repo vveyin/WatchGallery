@@ -69,6 +69,9 @@ fun ActionDrawer(
     crownEvents: Flow<Float>,
     crownEnabled: () -> Boolean = { true },
     onVisibleChanged: (Boolean) -> Unit = {},
+    /** 绘制阶段的整层不透明度：套二级页（如加入图集）时淡出到 0，视觉让位但不销毁状态。
+     *  用 lambda 在绘制阶段读，不引起重组。 */
+    visualAlpha: () -> Float = { 1f },
     content: LazyListScope.() -> Unit
 ) {
     val density = LocalDensity.current
@@ -102,7 +105,7 @@ fun ActionDrawer(
         onDispose { BlurBackdrop.setCovered(false, channel) }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().graphicsLayer { alpha = visualAlpha() }) {
         // ── 收起状态：底部把手，从这里上滑拉起抽屉 ──
         // ⚠️ 这个节点必须**常驻**：以前写成 `if (!drawerOpen)`，手指正拉到一半、
         // progress 刚过 0.5 时它被移出组合，指针协程随之取消 —— release() 不执行、

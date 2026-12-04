@@ -312,8 +312,10 @@ private fun SettingsMain(
     val crownMode by viewModel.crownMode.collectAsState()
     val crownSpeed by viewModel.crownSpeed.collectAsState()
     val gridColumns by viewModel.gridColumns.collectAsState()
+    val collectionMode by viewModel.collectionMode.collectAsState()
     val showPhotoNames by viewModel.showPhotoNames.collectAsState()
     val showZoomButtons by viewModel.showZoomButtons.collectAsState()
+    val crownVolume by viewModel.crownVolume.collectAsState()
     val blurBackdrop by viewModel.blurBackdrop.collectAsState()
     val restoreKeepDate by viewModel.restoreKeepOriginalDate.collectAsState()
     val animateGifs by viewModel.animateGifs.collectAsState()
@@ -432,6 +434,16 @@ private fun SettingsMain(
                 itemKey = "row_zoom"
             )
         }
+        item(key = "row_crown_volume") {
+            SettingButton(
+                icon = if (crownVolume) Icons.Filled.VolumeUp else Icons.Filled.VolumeOff,
+                title = "表冠调音量",
+                subtitle = if (crownVolume) "开 · 看视频时转表冠调音量，屏幕显示提示"
+                else "关 · 表冠只滚抽屉列表",
+                onClick = { viewModel.setCrownVolume(!crownVolume) },
+                itemKey = "row_crown_volume"
+            )
+        }
         // `setSystemGestureExclusionRects` 是 Android 10（API 29）才有的 API，
         // 低版本既没有这个能力、也没有「边缘返回」这类系统手势，所以整项都不显示。
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -548,6 +560,23 @@ private fun SettingsMain(
                 subtitle = "$gridColumns 张 · 点击进入滑动调节（也可在相册双指捏合）",
                 onClick = onOpenGrid,
                 itemKey = "row_grid"
+            )
+        }
+        item(key = "row_collection_mode") {
+            SettingButton(
+                icon = Icons.Filled.Collections,
+                title = "图集显示方式",
+                subtitle = when (collectionMode) {
+                    CollectionViewMode.TILE -> "磁贴 · 图集像照片一样可缩放、可拉边框调大小"
+                    CollectionViewMode.FOLDER -> "文件夹形式 · 一行一个图集的列表"
+                },
+                onClick = {
+                    viewModel.setCollectionMode(
+                        if (collectionMode == CollectionViewMode.TILE)
+                            CollectionViewMode.FOLDER else CollectionViewMode.TILE
+                    )
+                },
+                itemKey = "row_collection_mode"
             )
         }
         item(key = "row_sort") {

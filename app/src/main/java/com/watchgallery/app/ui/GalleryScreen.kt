@@ -192,6 +192,7 @@ fun GalleryScreen(
 
     // ── 图集：一屏独立的「篮子」列表，成员只是照片 uri，不动文件路径 ──
     val collectionEntries by viewModel.collectionEntries.collectAsState()
+    val collectionMode by viewModel.collectionMode.collectAsState()
     val openCollectionId by viewModel.openCollection.collectAsState()
     val collectionPhotos by viewModel.collectionPhotos.collectAsState()
     // 是否停在某个图集的详情页（二级菜单）：这一屏不参与 pager 横向翻页
@@ -581,6 +582,53 @@ fun GalleryScreen(
                     }
                 }
 
+                // ── 图集首页内容：按「图集显示方式」在磁贴 / 文件夹形式之间切换 ──
+                val collectionHomeContent: @Composable (Flow<Float>) -> Unit = { crown ->
+                    if (collectionMode == CollectionViewMode.TILE) {
+                        CollectionTileGrid(
+                            collections = collectionEntries,
+                            columns = gridColumns,
+                            onColumnsChanged = { viewModel.setGridColumns(it) },
+                            crownEvents = crown,
+                            isRound = isRound,
+                            onOpen = { viewModel.openCollection(it.id) },
+                            onLongPress = { collectionMenu = it },
+                            onResize = { entry, nc, nr -> viewModel.setCollectionSpan(entry.id, nc, nr) },
+                            header = {
+                                Box(
+                                    Modifier.fillMaxWidth().height(36.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        "图集 · ${collectionEntries.size}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Box(
+                                        modifier = Modifier.align(Alignment.CenterEnd)
+                                            .size(26.dp).clip(CircleShape)
+                                            .clickable { showCreateCollection = true },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Filled.Add, "新建图集",
+                                            modifier = Modifier.size(20.dp), tint = AppColors.Primary)
+                                    }
+                                }
+                            }
+                        )
+                    } else {
+                        CollectionList(
+                            collections = collectionEntries,
+                            crownEvents = crown,
+                            isRound = isRound,
+                            listState = collectionListState,
+                            onOpen = { viewModel.openCollection(it.id) },
+                            onCreate = { showCreateCollection = true },
+                            onLongPress = { collectionMenu = it }
+                        )
+                    }
+                }
+
                 // ── 图集页（第一屏）：图集列表；点进某个图集后是它的照片网格 ──
                 val collectionPage: @Composable () -> Unit = {
                     if (openCollectionId != null) {
@@ -590,15 +638,7 @@ fun GalleryScreen(
                             animateEnter = true,
                             backContent = {
                                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-                                    CollectionList(
-                                        collections = collectionEntries,
-                                        crownEvents = emptyFlow(),
-                                        isRound = isRound,
-                                        listState = collectionListState,
-                                        onOpen = { viewModel.openCollection(it.id) },
-                                        onCreate = { showCreateCollection = true },
-                                        onLongPress = { collectionMenu = it }
-                                    )
+                                    collectionHomeContent(emptyFlow())
                                 }
                             },
                             content = {
@@ -651,14 +691,8 @@ fun GalleryScreen(
                             }
                         )
                     } else {
-                        CollectionList(
-                            collections = collectionEntries,
-                            crownEvents = if (pagerState.currentPage == viewModel.PAGE_COLLECTIONS) crownEvents else emptyFlow(),
-                            isRound = isRound,
-                            listState = collectionListState,
-                            onOpen = { viewModel.openCollection(it.id) },
-                            onCreate = { showCreateCollection = true },
-                            onLongPress = { collectionMenu = it }
+                        collectionHomeContent(
+                            if (pagerState.currentPage == viewModel.PAGE_COLLECTIONS) crownEvents else emptyFlow()
                         )
                     }
                 }

@@ -128,6 +128,7 @@ private const val CROWN_OWNER_NONE = 0    // 谁都不响应（重命名输入�
 private const val CROWN_OWNER_DETAIL = 1  // 详细信息浮窗
 private const val CROWN_OWNER_DRAWER = 2  // 大图抽屉的操作列表
 private const val CROWN_OWNER_IMAGE = 3   // 图片缩放
+private const val CROWN_OWNER_PICKER = 4  // 「加入图集」二级页（抽屉保持展开，这里独占表冠）
 
 /**
  * 大图查看器。
@@ -346,6 +347,12 @@ fun PhotoViewerScreen(
     var showDetail by remember { mutableStateOf(false) }
     // 「加入图集」整页浮层：背景用大图抽屉同一张毛玻璃，盖在抽屉之上
     var showCollectionPicker by remember { mutableStateOf(false) }
+    // 抽屉在 picker 打开时视觉淡出（状态保留、背景不重抓），返回时淡入
+    val drawerVisualAlpha by animateFloatAsState(
+        targetValue = if (showCollectionPicker) 0f else 1f,
+        animationSpec = tween(200),
+        label = "drawer_visual_alpha"
+    )
     var renameTarget by remember { mutableStateOf<Photo?>(null) }
     var renameText by remember { mutableStateOf("") }
     var pendingRename by remember { mutableStateOf<Pair<Photo, String>?>(null) }
@@ -361,6 +368,7 @@ fun PhotoViewerScreen(
     val crownOwner by remember {
         derivedStateOf {
             when {
+                showCollectionPicker -> CROWN_OWNER_PICKER
                 showDetail -> CROWN_OWNER_DETAIL
                 renameTarget != null -> CROWN_OWNER_NONE
                 drawerVisible -> CROWN_OWNER_DRAWER
@@ -707,7 +715,8 @@ fun PhotoViewerScreen(
                 blurEnabled = blurEnabled,
                 channel = BlurBackdrop.Channel.VIEWER,
                 crownEvents = crownEvents,
-                crownEnabled = { crownOwnerRef.value == CROWN_OWNER_DRAWER }
+                crownEnabled = { crownOwnerRef.value == CROWN_OWNER_DRAWER },
+                visualAlpha = { drawerVisualAlpha }
             ) {
                 // 旋转（顺时针 +90°）/ 回原（缩放+平移+旋转复位）：并排两个纯图标按钮，
                 // 作为列表项放在最前面。旋转只作用于当前这张的显示，不落盘。
@@ -718,7 +727,15 @@ fun PhotoViewerScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
-                            onClick = { rotation = (rotation + 90f) % 360f },
+                            onClick = {
+                                rotation = (rotation + 90f) % 360f
+                                // 背景里这张图立刻跟着转，不受抽屉 covered 门限制
+                                if (blurEnabled && window != null) {
+                                    BlurBackdrop.refreshViewerWithRotation(
+                                        context, photo.uri, screenWpx, screenHpx, rotation
+                                    )
+                                }
+                            },
                             modifier = Modifier.size(38.dp)
                         ) {
                             Icon(
@@ -729,7 +746,15 @@ fun PhotoViewerScreen(
                         }
                         Spacer(Modifier.width(10.dp))
                         IconButton(
-                            onClick = { resetZoom() },
+                            onClick = {
+                                resetZoom()
+                                // 回原：背景也复原到 0°（同样绕开 covered 门）
+                                if (blurEnabled && window != null) {
+                                    BlurBackdrop.refreshViewerWithRotation(
+                                        context, photo.uri, screenWpx, screenHpx, 0f
+                                    )
+                                }
+                            },
                             modifier = Modifier.size(38.dp)
                         ) {
                             Icon(
@@ -778,7 +803,8 @@ fun PhotoViewerScreen(
                 if (!isTrash) item(key = "viewer_collection") {
                     OutlinedButton(
                         onClick = {
-                            drawer.close()
+                            // 不关抽屉：加入图集是套在抽屉之上的二级页，复用抽屉那张毛玻璃背景，
+                            // close() 会让 ActionDrawer 走 visible→false 触发 refreshSoon 重抓一张。
                             showCollectionPicker = true
                         },
                         modifier = Modifier
@@ -975,6 +1001,8 @@ private fun AddToCollectionPage(
 
         SwipeBackContainer(
             onBack = onDismiss,
+            // 和文件夹详情 / 图集详情同款「从右侧推入」入场动画
+            animateEnter = true,
             backContent = {},
             content = {
             ScalingScrollColumn(crownEvents = crownEvents) {

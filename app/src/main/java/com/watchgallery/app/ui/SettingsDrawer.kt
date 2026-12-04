@@ -17,6 +17,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,6 +28,9 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /**
  * 设置抽屉 —— 常驻在主界面之上的一整屏面板。
@@ -54,7 +58,7 @@ fun SettingsDrawer(
     /** 面板被浮层盖住的程度：1 = 完全露出，0 = 完全退开（回收站的返回底层）。
      *  用 lambda 而不是 Float：进度每帧都在变，放进绘制阶段读只重绘不重组。 */
     coverProgress: () -> Float = { 1f },
-    /** 底部索引条：主界面屏数（1 = 图片视频合并，只画一条线；2 = 图片/视频两屏画两段） */
+    /** 底部索引条：主界面屏数（1 = 图片视频合并，只画一条线；>1 = 一整条轨道 + 高亮滑块随进度平移） */
     pageCount: Int = 1,
     /** 连续翻页进度：currentPage + currentPageOffsetFraction，索引条据此实时插值。
      *  同样用 lambda：每帧都变的值放到绘制阶段读，只重绘、不引起任何重组。 */
@@ -64,6 +68,8 @@ fun SettingsDrawer(
     handleAlpha: () -> Float = { 1f },
     /** 底部把手是否接管「上滑打开设置」的手势。进图集详情时是 false —— 那一屏有自己的抽屉。 */
     handleEnabled: Boolean = true,
+    /** 底部把手区长按 3 秒进入隐私空间。上滑仍是开设置，两个手势共存。 */
+    onLongPressPrivacy: () -> Unit = {},
     content: @Composable () -> Unit
 ) {
     val density = LocalDensity.current
@@ -75,6 +81,10 @@ fun SettingsDrawer(
     val screenH = with(density) { LocalConfiguration.current.screenHeightDp.dp.toPx() }
 
     DrawerSettle(state) { open -> if (open) onOpened() else onClosed() }
+
+    // 底部把手长按计时用的作用域：awaitEachGesture 是受限挂起作用域，
+    // 里面起不了协程，只能用组合层的 scope 启动 3 秒计时器。
+    val gestureScope = rememberCoroutineScope()
 
     // 抽屉只要露出一点，任何抓图都不干净（会把面板自己糊进背景）
     val visible by remember { derivedStateOf { state.progress.floatValue > 0.002f } }
@@ -121,13 +131,48 @@ fun SettingsDrawer(
                                 BlurBackdrop.setCovered(false)
                                 BlurBackdrop.capture(window)
                             }
-                            awaitDrawerDrag(
-                                state = state,
-                                down = down,
-                                travelPx = collapsedY,
-                                slopPx = slopPx,
-                                onClaimed = { BlurBackdrop.setCovered(true) }
-                            )
+                            // 上滑开抽屉 与 长按 3 秒进隐私空间共用这一段底部区域：
+                            // 按下即启动 3 秒计时；一旦手指滑过 slop 认领为抽屉拖动就撤掉计时，
+                            // 反之 3 秒到还按着、没动 → 触发隐私空间并吞掉这次手势。
+                            var longPressed = false
+                            var dragStarted = false
+                            var total = 0f
+                            val timer = gestureScope.launch {
+                                delay(3000L)
+                                if (!longPressed && !dragStarted) {
+                                    longPressed = true
+                                    onLongPressPrivacy()
+                                }
+                            }
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (longPressed) {
+                                        change.consume()
+                                        if (!change.pressed) break
+                                        continue
+                                    }
+                                    total += change.position.y - change.previousPosition.y
+                                    if (!dragStarted && abs(total) > slopPx) {
+                                        dragStarted = state.beginDrag()
+                                        if (!dragStarted) break
+                                        timer.cancel()
+                                        BlurBackdrop.setCovered(true)
+                                    }
+                                    if (dragStarted) {
+                                        change.consume()
+                                        state.dragTo(
+                                            state.progress.floatValue -
+                                                (change.position.y - change.previousPosition.y) / collapsedY
+                                        )
+                                    }
+                                    if (!change.pressed) break
+                                }
+                            } finally {
+                                timer.cancel()
+                                if (dragStarted && state.dragging) state.release()
+                            }
                         }
                     } else Modifier
                 ),
@@ -193,7 +238,16 @@ fun SettingsDrawer(
                         },
                     contentAlignment = Alignment.TopCenter
                 ) {
-                    GrabLine(modifier = Modifier.padding(top = 10.dp))
+                    // 收起态抽屉顶部会露出屏幕边缘一点点（长屏更明显），
+                    // 让这条白线跟着进度淡入：完全收起时 alpha=0，不显示。
+                    // 在绘制阶段读进度，只重绘、不引起重组；拖拽手势仍挂在外层 Box 上。
+                    GrabLine(
+                        modifier = Modifier
+                            .padding(top = 10.dp)
+                            .graphicsLayer {
+                                alpha = (state.progress.floatValue * 4f).coerceIn(0f, 1f)
+                            }
+                    )
                 }
             }
         }
@@ -215,13 +269,12 @@ private fun GrabLine(modifier: Modifier = Modifier) {
 /**
  * 主界面底部索引条：替代原来那条白色细线，同时仍是上滑打开设置的把手区域。
  *
- * - 两屏（图片 / 视频）：画两段半透明短条。宽度与亮度按**连续翻页进度**插值，
- *   手指拖动时两段实时渐变（像手机相册的页码条），不是等翻完页才跳变；
- * - 单屏（图片视频共同展示）：退化为原来的一条细线。
+ * 早先是「每屏一段短条」：三屏就是三段、中间带缝。现在三块合为一条 ——
+ * 一条半透明整条轨道 + 一个高亮滑块，滑块位置随**连续翻页进度**在轨道上平移，
+ * 手指拖动时实时跟手，不是等翻完页才跳变。单屏（图片视频共同展示）退化成一条细线。
  * 位置本身不会被点击切页（切页靠左右滑），只是视觉指示 + 上滑手势区。
  *
- * 整条用 Canvas 画、进度在绘制阶段读：每段槽位宽度固定，条宽在槽内居中变化，
- * 于是每帧只重绘这一小块，不会因为「宽度是布局参数」而每帧重新测量整行。
+ * 整条用 Canvas 画、进度在绘制阶段读：每帧只重绘这一小块，不引起任何重组。
  */
 @Composable
 private fun PageIndicator(
@@ -233,29 +286,29 @@ private fun PageIndicator(
         GrabLine(modifier)
         return
     }
-    val slot = 20.dp
-    val gap = 6.dp
-    val totalWidth = slot * pageCount + gap * (pageCount - 1)
+    val barW = 42.dp
     androidx.compose.foundation.Canvas(
-        modifier = modifier.width(totalWidth).height(3.dp)
+        modifier = modifier.width(barW).height(3.dp)
     ) {
-        val p = progress()
+        val p = progress().coerceIn(0f, (pageCount - 1).toFloat())
         if (!p.isFinite()) return@Canvas
-        val slotPx = slot.toPx()
-        val gapPx = gap.toPx()
-        val minW = 8.dp.toPx()
-        val maxW = 20.dp.toPx()
-        for (i in 0 until pageCount) {
-            // 1 = 完全停在当前页；0 = 完全离开。相邻两页随滑动连续过渡
-            val near = (1f - kotlin.math.abs(p - i)).coerceIn(0f, 1f)
-            val w = minW + (maxW - minW) * near
-            val left = i * (slotPx + gapPx) + (slotPx - w) / 2f
-            drawRoundRect(
-                color = Color.White.copy(alpha = 0.4f + 0.45f * near),
-                topLeft = androidx.compose.ui.geometry.Offset(left, 0f),
-                size = androidx.compose.ui.geometry.Size(w, size.height),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f)
-            )
-        }
+        val h = size.height
+        val radius = androidx.compose.ui.geometry.CornerRadius(h / 2f)
+        // 整条轨道
+        drawRoundRect(
+            color = Color.White.copy(alpha = 0.3f),
+            topLeft = androidx.compose.ui.geometry.Offset.Zero,
+            size = size,
+            cornerRadius = radius
+        )
+        // 高亮滑块：宽度为整条的 1/pageCount，左端随进度在 [0, 整条-滑块] 之间平移
+        val thumbW = size.width / pageCount
+        val left = p * (size.width - thumbW) / (pageCount - 1)
+        drawRoundRect(
+            color = Color.White.copy(alpha = 0.92f),
+            topLeft = androidx.compose.ui.geometry.Offset(left, 0f),
+            size = androidx.compose.ui.geometry.Size(thumbW, h),
+            cornerRadius = radius
+        )
     }
 }

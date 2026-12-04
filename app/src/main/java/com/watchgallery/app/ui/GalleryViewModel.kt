@@ -42,6 +42,9 @@ import kotlinx.coroutines.launch
 /** 照片列表的两种浏览方式 */
 enum class GalleryViewMode { FLAT, FOLDER }
 
+/** 图集列表的两种浏览方式：磁贴（默认）/ 文件夹形式 */
+enum class CollectionViewMode { TILE, FOLDER }
+
 /** 照片排序 / 分组方式：按天、按月、按年、不排序（默认按天） */
 enum class PhotoSortMode {
     DAY, MONTH, YEAR, NONE;
@@ -87,8 +90,10 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     val viewMode: StateFlow<GalleryViewMode> = _viewMode
 
     fun setViewMode(mode: GalleryViewMode) {
+        if (_viewMode.value == mode) return
         _viewMode.value = mode
         prefs.edit().putString("view_mode", if (mode == GalleryViewMode.FOLDER) "folder" else "flat").apply()
+        requestGalleryBackdropRefresh()
     }
 
     fun toggleViewMode() {
@@ -297,6 +302,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         _visibleCount.value = pageSize
         // 合并后只剩「图集 / 图片」两屏：原来停在视频屏（2）的收回到图片屏（1）
         if (on && _currentPage.value > 1) _currentPage.value = PAGE_IMAGES
+        requestGalleryBackdropRefresh()
     }
 
     // ── 主页设置：打开应用先显示图集还是图片列表 ──
@@ -318,6 +324,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         _homePage.value = page
         prefs.edit().putString("home_page", if (page == HomePage.COLLECTIONS) "collections" else "photos")
             .apply()
+        requestGalleryBackdropRefresh()
     }
 
     fun toggleHomePage() {
@@ -353,6 +360,31 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 当前打开的图集（图集详情页） */
+    /** 图集显示方式：默认磁贴；设置里可切回文件夹形式 */
+    private val _collectionMode = MutableStateFlow(
+        if (prefs.getString("collection_mode", "tile") == "folder")
+            CollectionViewMode.FOLDER else CollectionViewMode.TILE
+    )
+    val collectionMode: StateFlow<CollectionViewMode> = _collectionMode
+
+    fun setCollectionMode(mode: CollectionViewMode) {
+        if (_collectionMode.value == mode) return
+        _collectionMode.value = mode
+        prefs.edit().putString("collection_mode", if (mode == CollectionViewMode.TILE) "tile" else "folder").apply()
+        requestGalleryBackdropRefresh()
+    }
+
+    /**
+     * 改图集在磁贴网格里占的格子数（列 1~3、行 1~3）。长按图集的四个白点拖动时调用。
+     */
+    fun setCollectionSpan(id: String, cols: Int, rows: Int) {
+        val cur = _collections.value.firstOrNull { it.id == id } ?: return
+        val c = cols.coerceIn(1, 3)
+        val r = rows.coerceIn(1, 3)
+        if (cur.spanCols == c && cur.spanRows == r) return
+        updateCollections(_collections.value.map { if (it.id == id) it.copy(spanCols = c, spanRows = r) else it })
+    }
+
     private val _openCollection = MutableStateFlow<String?>(null)
     val openCollection: StateFlow<String?> = _openCollection
 
@@ -511,7 +543,10 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                         name = c.name,
                         count = members.size,
                         cover = members.maxByOrNull { it.dateAdded },
-                        createdAt = c.createdAt
+                        createdAt = c.createdAt,
+                        covers = members.sortedByDescending { it.dateAdded }.take(9),
+                        spanCols = c.spanCols,
+                        spanRows = c.spanRows
                     )
                 }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -656,6 +691,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         if (_gridColumns.value == c) return
         _gridColumns.value = c
         prefs.edit().putInt("grid_columns", c).apply()
+        requestGalleryBackdropRefresh()
     }
 
     /** 图片排序 / 分组方式，默认按天；存 SharedPreferences 持久化 */
@@ -664,9 +700,20 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     )
     val sortMode: StateFlow<PhotoSortMode> = _sortMode
 
+    /**
+     * 主界面布局类设置变更后，通知毛玻璃背景刷新。
+     * 此时设置抽屉通常正展开（GALLERY 通道 covered=true），[BlurBackdrop.requestRefresh]
+     * 会记一笔 dirty，等抽屉收起露出干净画面时自动补抓 —— 于是收起后背景就是新布局。
+     */
+    private fun requestGalleryBackdropRefresh() {
+        BlurBackdrop.requestRefresh(BlurBackdrop.Channel.GALLERY)
+    }
+
     fun setSortMode(mode: PhotoSortMode) {
+        if (_sortMode.value == mode) return
         _sortMode.value = mode
         prefs.edit().putString("sort_mode", PhotoSortMode.key(mode)).apply()
+        requestGalleryBackdropRefresh()
     }
 
     /** 图片列表是否显示图片名，默认显示；设置页可关 */
@@ -685,6 +732,19 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     fun setShowZoomButtons(show: Boolean) {
         _showZoomButtons.value = show
         prefs.edit().putBoolean("show_zoom_buttons", show).apply()
+    }
+
+    /**
+     * 视频页是否用表冠调整音量，默认开。
+     * 开启后视频页的表冠事件全部拿去调媒体音量（并弹音量胶囊），不再滚抽屉列表；
+     * 关闭则维持原状 —— 表冠在抽屉露出时滚播放控制列表。
+     */
+    private val _crownVolume = MutableStateFlow(prefs.getBoolean("crown_volume", true))
+    val crownVolume: StateFlow<Boolean> = _crownVolume
+
+    fun setCrownVolume(on: Boolean) {
+        _crownVolume.value = on
+        prefs.edit().putBoolean("crown_volume", on).apply()
     }
 
     /**

@@ -288,6 +288,7 @@ private fun AppNavigation(
     val photos by viewModel.viewerPhotos.collectAsState()
     val selectionMode by viewModel.selectionMode.collectAsState()
     val showZoomButtons by viewModel.showZoomButtons.collectAsState()
+    val crownVolume by viewModel.crownVolume.collectAsState()
     val blurBackdrop by viewModel.blurBackdrop.collectAsState()
     val animateGifs by viewModel.animateGifs.collectAsState()
     val mixedMedia by viewModel.mixedMedia.collectAsState()
@@ -670,6 +671,9 @@ private fun AppNavigation(
                     VideoPlayerScreen(
                         video = video,
                         isRound = isRound,
+                        blurEnabled = blurBackdrop,
+                        crownEvents = layerCrown,
+                        crownVolume = crownVolume,
                         onBack = { if (interactive) goBack() }
                     )
                 }
@@ -677,6 +681,10 @@ private fun AppNavigation(
                     viewModel = viewModel,
                     isRound = isRound,
                     crownEvents = layerCrown,
+                    onBack = { if (interactive) goBack() }
+                )
+                is Screen.Privacy -> PrivacyScreen(
+                    isRound = isRound,
                     onBack = { if (interactive) goBack() }
                 )
                 is Screen.Trash -> TrashScreen(
@@ -789,6 +797,12 @@ private fun AppNavigation(
             // 进图集详情时底部让给图集自己的抽屉；看图 / 多选 / 设置展开时也不接管
             handleEnabled = !settingsOpen && current is Screen.Gallery &&
                 !selectionMode && openCollectionId == null,
+            // 底部把手区长按 3 秒进入隐私空间（二级菜单，右划返回）
+            onLongPressPrivacy = {
+                if (!settingsOpen && current is Screen.Gallery && !selectionMode) {
+                    navigate(Screen.Privacy)
+                }
+            },
             onOpened = { settingsOpen = true },
             onClosed = { settingsOpen = false }
         ) {
@@ -897,6 +911,7 @@ private sealed class Screen {
     data object Editor : Screen()
     data object Update : Screen()
     data object Trash : Screen()
+    data object Privacy : Screen()
 }
 
 /** 右划返回时「返回底层」的跟手变换：从缩小/左偏/变暗平滑放大回正 */

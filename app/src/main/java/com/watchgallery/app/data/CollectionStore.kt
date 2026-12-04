@@ -22,7 +22,11 @@ data class MediaCollection(
     val uris: Set<String> = emptySet(),
     val hidden: Boolean = false,
     /** 创建时间（毫秒），列表按它倒序：新建的总在最上面 */
-    val createdAt: Long = 0L
+    val createdAt: Long = 0L,
+    /** 磁贴形式下占的列数（1~3，默认 1） */
+    val spanCols: Int = 1,
+    /** 磁贴形式下占的行数（1~3，默认 1） */
+    val spanRows: Int = 1
 )
 
 /** 图集列表页的一条：图集本身 + 实际还能找到的成员（用于封面和张数） */
@@ -32,7 +36,12 @@ data class CollectionEntry(
     val count: Int,
     /** 封面：取成员里时间最新的一张；成员全被删了就是 null */
     val cover: Photo?,
-    val createdAt: Long
+    val createdAt: Long,
+    /** 磁贴拼贴用的成员图（时间倒序，最多 9 张） */
+    val covers: List<Photo> = emptyList(),
+    /** 磁贴占的列 / 行数（默认 1×1） */
+    val spanCols: Int = 1,
+    val spanRows: Int = 1
 )
 
 /**
@@ -65,7 +74,9 @@ class CollectionStore(context: Context) {
                     name = name,
                     uris = uris,
                     hidden = o.optBoolean("hidden", false),
-                    createdAt = o.optLong("createdAt", 0L)
+                    createdAt = o.optLong("createdAt", 0L),
+                    spanCols = o.optInt("spanCols", 1).coerceIn(1, 3),
+                    spanRows = o.optInt("spanRows", 1).coerceIn(1, 3)
                 )
             }
         }.getOrDefault(emptyList())
@@ -79,6 +90,8 @@ class CollectionStore(context: Context) {
             o.put("name", c.name)
             o.put("hidden", c.hidden)
             o.put("createdAt", c.createdAt)
+            o.put("spanCols", c.spanCols)
+            o.put("spanRows", c.spanRows)
             o.put("uris", JSONArray().apply { c.uris.forEach { put(it) } })
             arr.put(o)
         }
