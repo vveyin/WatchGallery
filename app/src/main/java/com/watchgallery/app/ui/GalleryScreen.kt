@@ -167,6 +167,9 @@ fun GalleryScreen(
     onCheckUpdate: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    // 多选「加入图集」浮层要自己抓一帧当毛玻璃底，需要 window
+    val view = LocalView.current
+    val window = remember(view) { view.context.findHostActivity()?.window }
     val photos by viewModel.photos.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
     val report by viewModel.scanReport.collectAsState()
@@ -193,6 +196,9 @@ fun GalleryScreen(
     // ── 图集：一屏独立的「篮子」列表，成员只是照片 uri，不动文件路径 ──
     val collectionEntries by viewModel.collectionEntries.collectAsState()
     val collectionMode by viewModel.collectionMode.collectAsState()
+    // 磁贴网格自己的列数与「是否允许捏合」开关（和照片列表的每排张数分开）
+    val tileColumns by viewModel.tileColumns.collectAsState()
+    val tilePinch by viewModel.tilePinchEnabled.collectAsState()
     val openCollectionId by viewModel.openCollection.collectAsState()
     val collectionPhotos by viewModel.collectionPhotos.collectAsState()
     // 是否停在某个图集的详情页（二级菜单）：这一屏不参与 pager 横向翻页
@@ -287,6 +293,8 @@ fun GalleryScreen(
 
     // ── 图集：新建 / 重命名 / 隐藏 / 删除 ──
     var showCreateCollection by remember { mutableStateOf(false) }
+    // 多选「加入图集」浮层
+    var showAddToCollection by remember { mutableStateOf(false) }
     var collectionMenu by remember { mutableStateOf<CollectionEntry?>(null) }
     var pendingDeleteCollection by remember { mutableStateOf<CollectionEntry?>(null) }
     var renameCollectionTarget by remember { mutableStateOf<CollectionEntry?>(null) }
@@ -440,6 +448,7 @@ fun GalleryScreen(
                         )
                         else -> ScalingPhotoList(
                             items = photos,
+                            title = "照片 · $totalCount",
                             columns = gridColumns,
                             onColumnsChanged = { viewModel.setGridColumns(it) },
                             crownEvents = if (pagerState.currentPage == viewModel.PAGE_IMAGES) crownEvents else emptyFlow(),
@@ -550,6 +559,7 @@ fun GalleryScreen(
                         }
                         else -> ScalingPhotoList(
                             items = videoPhotos,
+                            title = "视频 · ${videoPhotos.size}",
                             columns = gridColumns,
                             onColumnsChanged = { viewModel.setGridColumns(it) },
                             crownEvents = if (pagerState.currentPage == viewModel.PAGE_VIDEOS) crownEvents else emptyFlow(),
@@ -587,13 +597,16 @@ fun GalleryScreen(
                     if (collectionMode == CollectionViewMode.TILE) {
                         CollectionTileGrid(
                             collections = collectionEntries,
-                            columns = gridColumns,
-                            onColumnsChanged = { viewModel.setGridColumns(it) },
+                            columns = tileColumns,
+                            onColumnsChanged = { viewModel.setTileColumns(it) },
                             crownEvents = crown,
                             isRound = isRound,
+                            pinchEnabled = tilePinch,
                             onOpen = { viewModel.openCollection(it.id) },
                             onLongPress = { collectionMenu = it },
-                            onResize = { entry, nc, nr -> viewModel.setCollectionSpan(entry.id, nc, nr) },
+                            onResize = { entry, c, r, nc, nr, layout ->
+                                viewModel.commitTileResize(entry.id, c, r, nc, nr, layout)
+                            },
                             header = {
                                 Box(
                                     Modifier.fillMaxWidth().height(36.dp),
@@ -804,7 +817,32 @@ fun GalleryScreen(
                 selectedCount = selectedUris.size,
                 onDelete = { viewModel.deleteSelected() },
                 onCancel = { viewModel.exitSelectionMode() },
+                // 只在图片页显示「+ 加入图集」；视频页不显示
+                onAddToCollection = if (pagerState.currentPage == viewModel.PAGE_IMAGES) {
+                    {
+                        // 自己抓一帧当前画面做毛玻璃底（不复用大图抽屉那张）
+                        window?.let {
+                            BlurBackdrop.setCovered(false, BlurBackdrop.Channel.GALLERY)
+                            BlurBackdrop.capture(it, BlurBackdrop.Channel.GALLERY)
+                        }
+                        showAddToCollection = true
+                    }
+                } else null,
                 modifier = Modifier
+            )
+        }
+
+        // 多选「加入图集」浮层：盖在多选栏之上，二级菜单入场动画
+        if (showAddToCollection && selectionMode) {
+            AddSelectedToCollectionOverlay(
+                viewModel = viewModel,
+                isRound = isRound,
+                crownEvents = crownEvents,
+                onDismiss = { showAddToCollection = false },
+                onDone = {
+                    showAddToCollection = false
+                    viewModel.exitSelectionMode()
+                }
             )
         }
 
@@ -1344,7 +1382,9 @@ internal fun ScalingPhotoList(
     /** 排序 / 分组方式：非 NONE 时在每组照片前插入跨整行的日期标题 */
     sortMode: PhotoSortMode = PhotoSortMode.NONE,
     /** 视频缩略图取帧器；仅 when item.isVideo 时调用。返回 null 时显示占位色块 */
-    videoThumb: ((Photo, Int) -> android.graphics.Bitmap?)? = null
+    videoThumb: ((Photo, Int) -> android.graphics.Bitmap?)? = null,
+    /** 列表顶部标题（跨整行）。null 不显示。图集 / 文件夹详情不传。 */
+    title: String? = null
 ) {
     val gridState = rememberLazyGridState()
     val density = LocalDensity.current
@@ -1520,6 +1560,21 @@ internal fun ScalingPhotoList(
             // 而左右 contentPadding 不变，所以整排的外沿位置保持原样。
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            if (title != null) {
+                // 顶部标题：照文件夹列表的样式（居中、titleSmall、onSurfaceVariant），跨整行
+                item(span = { GridItemSpan(maxLineSpan) }, key = "list_title") {
+                    Box(
+                        Modifier.fillMaxWidth().height(36.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
             items(
                 items = photoRows,
                 key = { row -> when (row) {
@@ -1929,7 +1984,9 @@ private fun SelectionBar(
     selectedCount: Int,
     onDelete: () -> Unit,
     onCancel: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** 非空才显示「加入图集」的 + 按钮。回收站不传，那里就没有这个按钮。 */
+    onAddToCollection: (() -> Unit)? = null
 ) {
     Row(
         modifier = modifier
@@ -1945,6 +2002,22 @@ private fun SelectionBar(
     ) {
         Text("已选 $selectedCount 张", fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurface)
+        // 加入图集：删除键左边的 + 号
+        if (onAddToCollection != null) {
+            IconButton(
+                onClick = onAddToCollection,
+                enabled = selectedCount > 0,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    Icons.Filled.Add,
+                    contentDescription = "加入图集",
+                    tint = if (selectedCount > 0) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
         // 删除：只留垃圾桶图标
         IconButton(
             onClick = onDelete,
@@ -1966,6 +2039,194 @@ private fun SelectionBar(
                 contentDescription = "返回",
                 tint = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.size(19.dp)
+            )
+        }
+    }
+}
+
+/**
+ * 多选「加入图集」整页浮层。
+ *
+ * 背景是**自己抓的一帧**（BlurBackdrop 的 GALLERY 通道），不复用大图抽屉那张毛玻璃；
+ * 整页沿用二级菜单的「从右侧推入」入场动画，右滑 / 返回键退出。
+ * 点某个图集把当前选中的照片一次性加进去。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun AddSelectedToCollectionOverlay(
+    viewModel: GalleryViewModel,
+    isRound: Boolean,
+    crownEvents: Flow<Float>,
+    onDismiss: () -> Unit,
+    onDone: () -> Unit
+) {
+    val entries by viewModel.collectionEntries.collectAsState()
+    val density = LocalDensity.current
+    val screenHpx = with(density) { LocalConfiguration.current.screenHeightDp.dp.toPx() }
+    var showCreate by remember { mutableStateOf(false) }
+
+    Box(Modifier.fillMaxSize()) {
+        // 自己渲染的毛玻璃：GALLERY 通道（多选时抓的那一帧主界面）
+        BlurBand(heightPx = { screenHpx }, dim = 0.20f, channel = BlurBackdrop.Channel.GALLERY)
+
+        SwipeBackContainer(
+            onBack = onDismiss,
+            animateEnter = true,
+            backContent = {},
+            content = {
+                ScalingScrollColumn(crownEvents = crownEvents) {
+                    item(key = "picksel_header") {
+                        Box(
+                            Modifier.fillMaxWidth().height(36.dp)
+                                .scalingItem("picksel_header", scale = false)
+                        ) {
+                            val addButton: @Composable () -> Unit = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(CircleShape)
+                                        .clickable { showCreate = true },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Add, "新建图集",
+                                        modifier = Modifier.size(20.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            if (isRound) {
+                                Row(
+                                    modifier = Modifier.align(Alignment.Center),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "选择图集",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    addButton()
+                                }
+                            } else {
+                                Text(
+                                    "选择图集",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.align(Alignment.Center)
+                                )
+                                Box(modifier = Modifier.align(Alignment.CenterEnd)) { addButton() }
+                            }
+                        }
+                    }
+
+                    if (entries.isEmpty()) {
+                        item(key = "picksel_empty") {
+                            Box(Modifier.fillMaxWidth().padding(horizontal = 26.dp, vertical = 10.dp)) {
+                                Text(
+                                    "还没有图集\n点标题右边的 + 新建一个，再把选中的照片放进去",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+
+                    entries.forEach { c ->
+                        item(key = "picksel_${c.id}") {
+                            val itemKey = "picksel_${c.id}"
+                            Surface(
+                                modifier = Modifier.fillMaxWidth().height(52.dp)
+                                    .scalingItem(itemKey)
+                                    .clickable {
+                                        val n = viewModel.addSelectedToCollection(c.id)
+                                        if (n > 0) viewModel.showToast("已加入图集「${c.name}」· $n 张")
+                                        else viewModel.showToast("已在图集「${c.name}」中")
+                                        onDone()
+                                    },
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant
+                            ) {
+                                Row(
+                                    Modifier.fillMaxSize().padding(horizontal = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        Modifier.size(38.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.surface),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        val cover = c.cover
+                                        if (cover != null) {
+                                            Image(
+                                                painter = rememberAsyncImagePainter(cover.uri),
+                                                contentDescription = null,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Icon(
+                                                Icons.Filled.Collections, null,
+                                                modifier = Modifier.size(18.dp),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            c.name,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            if (c.count == 0) "空图集" else "${c.count} 张照片",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Icon(
+                                        Icons.Filled.Add, null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        )
+
+        if (showCreate) {
+            RenameDialog(
+                initial = "",
+                title = "新建图集",
+                confirmLabel = "创建",
+                onDismiss = { showCreate = false },
+                onConfirm = { name ->
+                    showCreate = false
+                    val before = viewModel.collections.value.map { it.id }.toSet()
+                    if (!viewModel.createCollection(name)) {
+                        viewModel.showToast("图集已存在或名称无效")
+                    } else {
+                        // 找到刚建的图集，直接把选中的照片放进去
+                        val newId = viewModel.collections.value.firstOrNull { it.id !in before }?.id
+                        if (newId != null) {
+                            val n = viewModel.addSelectedToCollection(newId)
+                            viewModel.showToast(
+                                if (n > 0) "已新建图集「$name」· 加入 $n 张" else "已新建图集「$name」"
+                            )
+                            onDone()
+                        }
+                    }
+                }
             )
         }
     }

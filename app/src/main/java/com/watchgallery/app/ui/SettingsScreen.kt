@@ -166,6 +166,7 @@ fun SettingsScreen(
                 onOpenTheme = { subPage = SubPage.Theme },
                 onOpenSort = { subPage = SubPage.Sort },
                 onOpenGrid = { subPage = SubPage.Grid },
+                onOpenCollection = { subPage = SubPage.Collection },
                 onOpenDiag = { subPage = SubPage.Diag },
                 onOpenHidden = { subPage = SubPage.Hidden },
                 onOpenUpdate = { subPage = SubPage.Update },
@@ -249,6 +250,10 @@ fun SettingsScreen(
                         viewModel = viewModel,
                         crownEvents = crownEvents
                     )
+                    SubPage.Collection -> CollectionSettings(
+                        viewModel = viewModel,
+                        crownEvents = crownEvents
+                    )
                     SubPage.Grid -> GridSettings(
                         viewModel = viewModel,
                         crownEvents = crownEvents
@@ -283,6 +288,7 @@ private sealed class SubPage {
     data object Theme : SubPage()
     data object Sort : SubPage()
     data object Grid : SubPage()
+    data object Collection : SubPage()
     data object Diag : SubPage()
     data object Hidden : SubPage()
     data object Update : SubPage()
@@ -301,6 +307,7 @@ private fun SettingsMain(
     onOpenTheme: () -> Unit,
     onOpenSort: () -> Unit,
     onOpenGrid: () -> Unit,
+    onOpenCollection: () -> Unit,
     onOpenDiag: () -> Unit,
     onOpenHidden: () -> Unit,
     onOpenUpdate: () -> Unit,
@@ -567,15 +574,10 @@ private fun SettingsMain(
                 icon = Icons.Filled.Collections,
                 title = "图集显示方式",
                 subtitle = when (collectionMode) {
-                    CollectionViewMode.TILE -> "磁贴 · 图集像照片一样可缩放、可拉边框调大小"
+                    CollectionViewMode.TILE -> "磁贴 · 可拉边框调大小（点击设置列数与缩放）"
                     CollectionViewMode.FOLDER -> "文件夹形式 · 一行一个图集的列表"
                 },
-                onClick = {
-                    viewModel.setCollectionMode(
-                        if (collectionMode == CollectionViewMode.TILE)
-                            CollectionViewMode.FOLDER else CollectionViewMode.TILE
-                    )
-                },
+                onClick = onOpenCollection,
                 itemKey = "row_collection_mode"
             )
         }
@@ -902,6 +904,151 @@ private fun ThemeSettings(
                         onClick = { viewModel.setThemeMode(mode) },
                         modifier = Modifier.fillMaxWidth().height(44.dp).settingItem(mk)
                     )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 图集显示设置二级页：
+ *  - 磁贴 / 文件夹两种展示形式；
+ *  - 磁贴下是否允许双指捏合改列数；
+ *  - 磁贴每排列数滑杆（1~6，松手吸附整数）。
+ */
+@Composable
+private fun CollectionSettings(
+    viewModel: GalleryViewModel,
+    crownEvents: Flow<Float>
+) {
+    val scope = rememberCoroutineScope()
+    val mode by viewModel.collectionMode.collectAsState()
+    val pinch by viewModel.tilePinchEnabled.collectAsState()
+    val columns by viewModel.tileColumns.collectAsState()
+    var sliderValue by remember { mutableFloatStateOf(columns.toFloat()) }
+    var snapJob by remember { mutableStateOf<Job?>(null) }
+    LaunchedEffect(columns) {
+        if (snapJob?.isActive != true) sliderValue = columns.toFloat()
+    }
+
+    fun snapAndCommit() {
+        val target = sliderValue.roundToInt().coerceIn(1, 6)
+        snapJob = scope.launch {
+            animate(
+                initialValue = sliderValue,
+                targetValue = target.toFloat(),
+                animationSpec = tween(180, easing = FastOutSlowInEasing)
+            ) { v, _ -> sliderValue = v }
+            viewModel.setTileColumns(target)
+        }
+    }
+
+    ScalingScrollColumn(crownEvents = crownEvents) {
+        item(key = "col_title") {
+            Box(Modifier.fillMaxWidth().height(28.dp).settingItem("col_title", scale = false),
+                contentAlignment = Alignment.Center) {
+                Text("图集显示", style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground)
+            }
+        }
+        item(key = "col_desc") {
+            Box(Modifier.fillMaxWidth().settingItem("col_desc", scale = false)) {
+                Text(
+                    "磁贴：图集像方块一样拼在一起，长按可以拉边框调大小，四周允许留空。\n文件夹：一行一个图集。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        listOf(
+            CollectionViewMode.TILE to "磁贴（可拼大小）",
+            CollectionViewMode.FOLDER to "文件夹列表"
+        ).forEach { (m, label) ->
+            val mk = "col_mode_${m.name}"
+            item(key = mk) {
+                Box(Modifier.fillMaxWidth().height(56.dp), contentAlignment = Alignment.Center) {
+                    OptionButton(
+                        selected = mode == m,
+                        label = label,
+                        onClick = { viewModel.setCollectionMode(m) },
+                        modifier = Modifier.fillMaxWidth().height(44.dp).settingItem(mk)
+                    )
+                }
+            }
+        }
+
+        item(key = "col_pinch") {
+            val mk = "col_pinch"
+            Box(Modifier.fillMaxWidth().settingItem(mk)) {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("捏合缩放", style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface)
+                        Text(
+                            if (pinch) "开 · 双指捏合改磁贴列数" else "关 · 列数只用下面的滑杆调",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = pinch, onCheckedChange = { viewModel.setTilePinchEnabled(it) })
+                }
+            }
+        }
+
+        item(key = "col_columns_value") {
+            Box(Modifier.fillMaxWidth().settingItem("col_columns_value", scale = false),
+                contentAlignment = Alignment.Center) {
+                Text(
+                    "磁贴每排 ${sliderValue.roundToInt().coerceIn(1, 6)} 列",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+        item(key = "col_columns_slider") {
+            Box(Modifier.fillMaxWidth().settingItem("col_columns_slider", scale = false)) {
+                Column {
+                    Slider(
+                        value = sliderValue,
+                        valueRange = 1f..6f,
+                        steps = 0,
+                        onValueChange = {
+                            snapJob?.cancel()
+                            sliderValue = it
+                        },
+                        onValueChangeFinished = { snapAndCommit() },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        val snapped = sliderValue.roundToInt().coerceIn(1, 6)
+                        for (n in 1..6) {
+                            Box(
+                                Modifier.size(6.dp).clip(CircleShape).background(
+                                    if (n == snapped) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                                )
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("1 列", style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("6 列", style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }

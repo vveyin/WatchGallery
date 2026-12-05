@@ -17,7 +17,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,7 +28,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 
 /**
@@ -82,10 +81,6 @@ fun SettingsDrawer(
 
     DrawerSettle(state) { open -> if (open) onOpened() else onClosed() }
 
-    // 底部把手长按计时用的作用域：awaitEachGesture 是受限挂起作用域，
-    // 里面起不了协程，只能用组合层的 scope 启动 3 秒计时器。
-    val gestureScope = rememberCoroutineScope()
-
     // 抽屉只要露出一点，任何抓图都不干净（会把面板自己糊进背景）
     val visible by remember { derivedStateOf { state.progress.floatValue > 0.002f } }
     LaunchedEffect(visible, enabled, blurEnabled) {
@@ -131,33 +126,21 @@ fun SettingsDrawer(
                                 BlurBackdrop.setCovered(false)
                                 BlurBackdrop.capture(window)
                             }
-                            // 上滑开抽屉 与 长按 3 秒进隐私空间共用这一段底部区域：
-                            // 按下即启动 3 秒计时；一旦手指滑过 slop 认领为抽屉拖动就撤掉计时，
-                            // 反之 3 秒到还按着、没动 → 触发隐私空间并吞掉这次手势。
-                            var longPressed = false
+                            // 上滑开抽屉 与 长按 3 秒进隐私空间共用这段底部区域。
+                            // 长按的「滑动」阈值取普通 slop 的 3 倍：手表上手指按 3 秒很难完全不抖，
+                            // 用 5dp 判滑动会把长按误判成拖抽屉，导致长按永远触发不了。
+                            val longPressSlop = slopPx * 3f
                             var dragStarted = false
-                            var total = 0f
-                            val timer = gestureScope.launch {
-                                delay(3000L)
-                                if (!longPressed && !dragStarted) {
-                                    longPressed = true
-                                    onLongPressPrivacy()
-                                }
-                            }
-                            try {
+                            // 3 秒内一直等：抬起或明显滑动就结束；超时仍按着 = 长按成立
+                            val timedOut = withTimeoutOrNull(3000L) {
                                 while (true) {
                                     val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (longPressed) {
-                                        change.consume()
-                                        if (!change.pressed) break
-                                        continue
-                                    }
-                                    total += change.position.y - change.previousPosition.y
-                                    if (!dragStarted && abs(total) > slopPx) {
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                        ?: return@withTimeoutOrNull
+                                    val total = change.position.y - down.position.y
+                                    if (!dragStarted && abs(total) > longPressSlop) {
                                         dragStarted = state.beginDrag()
-                                        if (!dragStarted) break
-                                        timer.cancel()
+                                        if (!dragStarted) return@withTimeoutOrNull
                                         BlurBackdrop.setCovered(true)
                                     }
                                     if (dragStarted) {
@@ -167,12 +150,21 @@ fun SettingsDrawer(
                                                 (change.position.y - change.previousPosition.y) / collapsedY
                                         )
                                     }
+                                    if (!change.pressed) return@withTimeoutOrNull
+                                }
+                            } == null
+                            if (timedOut && !dragStarted) {
+                                // 长按成立：进隐私空间，并吞掉本次手势直到抬起，
+                                // 避免抬手被当成一次上滑、又把抽屉拉起来。
+                                onLongPressPrivacy()
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    change.consume()
                                     if (!change.pressed) break
                                 }
-                            } finally {
-                                timer.cancel()
-                                if (dragStarted && state.dragging) state.release()
                             }
+                            if (dragStarted && state.dragging) state.release()
                         }
                     } else Modifier
                 ),

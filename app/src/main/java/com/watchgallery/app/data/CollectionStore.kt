@@ -26,7 +26,11 @@ data class MediaCollection(
     /** 磁贴形式下占的列数（1~3，默认 1） */
     val spanCols: Int = 1,
     /** 磁贴形式下占的行数（1~3，默认 1） */
-    val spanRows: Int = 1
+    val spanRows: Int = 1,
+    /** 磁贴所在网格的列（-1 = 还没定位，交给网格自动找空位） */
+    val col: Int = -1,
+    /** 磁贴所在网格的行（-1 = 还没定位） */
+    val row: Int = -1
 )
 
 /** 图集列表页的一条：图集本身 + 实际还能找到的成员（用于封面和张数） */
@@ -41,7 +45,10 @@ data class CollectionEntry(
     val covers: List<Photo> = emptyList(),
     /** 磁贴占的列 / 行数（默认 1×1） */
     val spanCols: Int = 1,
-    val spanRows: Int = 1
+    val spanRows: Int = 1,
+    /** 磁贴左上角所在格子（-1 = 自动找空位，允许四周留空） */
+    val col: Int = -1,
+    val row: Int = -1
 )
 
 /**
@@ -76,7 +83,9 @@ class CollectionStore(context: Context) {
                     hidden = o.optBoolean("hidden", false),
                     createdAt = o.optLong("createdAt", 0L),
                     spanCols = o.optInt("spanCols", 1).coerceIn(1, 3),
-                    spanRows = o.optInt("spanRows", 1).coerceIn(1, 3)
+                    spanRows = o.optInt("spanRows", 1).coerceIn(1, 3),
+                    col = o.optInt("col", -1),
+                    row = o.optInt("row", -1)
                 )
             }
         }.getOrDefault(emptyList())
@@ -92,6 +101,8 @@ class CollectionStore(context: Context) {
             o.put("createdAt", c.createdAt)
             o.put("spanCols", c.spanCols)
             o.put("spanRows", c.spanRows)
+            o.put("col", c.col)
+            o.put("row", c.row)
             o.put("uris", JSONArray().apply { c.uris.forEach { put(it) } })
             arr.put(o)
         }

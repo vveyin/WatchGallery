@@ -375,14 +375,65 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * 改图集在磁贴网格里占的格子数（列 1~3、行 1~3）。长按图集的四个白点拖动时调用。
+     * 提交一次磁贴调尺寸：自身的位置/占位 + 整个网格的最终坐标。
+     *
+     * 位置要一起写：拖左边的白点时「右边缘不动、左边缘跟着走」，
+     * 等价于改宽度时把左上角往右挪；行压缩（整行空了被删掉）也会让别人的 row 变小，
+     * 所以整张网格的坐标一起落盘，下次进来才不会又变回去。
      */
-    fun setCollectionSpan(id: String, cols: Int, rows: Int) {
-        val cur = _collections.value.firstOrNull { it.id == id } ?: return
-        val c = cols.coerceIn(1, 3)
-        val r = rows.coerceIn(1, 3)
-        if (cur.spanCols == c && cur.spanRows == r) return
-        updateCollections(_collections.value.map { if (it.id == id) it.copy(spanCols = c, spanRows = r) else it })
+    fun commitTileResize(
+        id: String,
+        col: Int,
+        row: Int,
+        cols: Int,
+        rows: Int,
+        layout: Map<String, Pair<Int, Int>>
+    ) {
+        var changed = false
+        val next = _collections.value.map { c ->
+            var n = c
+            val p = layout[c.id]
+            if (p != null && (c.col != p.first || c.row != p.second)) {
+                n = n.copy(col = p.first, row = p.second)
+                changed = true
+            }
+            if (c.id == id) {
+                val cc = cols.coerceIn(1, 3)
+                val rr = rows.coerceIn(1, 3)
+                val x = col.coerceAtLeast(0)
+                val y = row.coerceAtLeast(0)
+                if (n.spanCols != cc || n.spanRows != rr || n.col != x || n.row != y) {
+                    n = n.copy(spanCols = cc, spanRows = rr, col = x, row = y)
+                    changed = true
+                }
+            }
+            n
+        }
+        if (changed) updateCollections(next)
+    }
+
+    /** 磁贴网格每排的列数（1~6），设置里可以拉滑杆，也可以双指捏合 */
+    private val _tileColumns = MutableStateFlow(
+        prefs.getInt("tile_columns", 2).coerceIn(1, 6)
+    )
+    val tileColumns: StateFlow<Int> = _tileColumns
+
+    fun setTileColumns(columns: Int) {
+        val c = columns.coerceIn(1, 6)
+        if (_tileColumns.value == c) return
+        _tileColumns.value = c
+        prefs.edit().putInt("tile_columns", c).apply()
+        requestGalleryBackdropRefresh()
+    }
+
+    /** 是否允许在磁贴网格里双指捏合改列数 */
+    private val _tilePinch = MutableStateFlow(prefs.getBoolean("tile_pinch", true))
+    val tilePinchEnabled: StateFlow<Boolean> = _tilePinch
+
+    fun setTilePinchEnabled(on: Boolean) {
+        if (_tilePinch.value == on) return
+        _tilePinch.value = on
+        prefs.edit().putBoolean("tile_pinch", on).apply()
     }
 
     private val _openCollection = MutableStateFlow<String?>(null)
@@ -447,6 +498,23 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             _collections.value.map { if (it.id == id) it.copy(uris = it.uris + uri) else it }
         )
         return true
+    }
+
+    /** 把当前多选的照片批量加入图集；返回新增张数（已存在的跳过） */
+    fun addSelectedToCollection(id: String): Int {
+        val uris = _selectedUris.value
+        if (uris.isEmpty()) return 0
+        val cur = _collections.value.firstOrNull { it.id == id } ?: return 0
+        val merged = cur.uris.toMutableSet()
+        var added = 0
+        for (p in _allPhotos.value) {
+            val u = p.uri.toString()
+            if (u in uris && u !in merged) { merged.add(u); added++ }
+        }
+        if (added > 0) {
+            updateCollections(_collections.value.map { if (it.id == id) it.copy(uris = merged) else it })
+        }
+        return added
     }
 
     fun removeFromCollection(id: String, photo: Photo) {
@@ -546,7 +614,9 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                         createdAt = c.createdAt,
                         covers = members.sortedByDescending { it.dateAdded }.take(9),
                         spanCols = c.spanCols,
-                        spanRows = c.spanRows
+                        spanRows = c.spanRows,
+                        col = c.col,
+                        row = c.row
                     )
                 }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -1245,12 +1315,45 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     val crownEvents: SharedFlow<Float> = _crownEvents
 
     /**
+     * 只有「真的转表冠」才会进来的事件流。
+     *
+     * 有些表把表冠映射成方向键 / 音量键，走的是 [pushCrownFromKey]。那些事件的符号
+     * 与真实旋转相反（按键 + 是正的，旋转正方向却是负的），凡是跟方向有关的用途
+     * （比如视频音量）都必须用这条流，不能混用。
+     */
+    private val _rotaryEvents = MutableSharedFlow<Float>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    val rotaryEvents: SharedFlow<Float> = _rotaryEvents
+
+    /** 音量键：语义化方向，+1 = 加大，-1 = 减小（与按键物理标注一致） */
+    private val _volumeKeys = MutableSharedFlow<Int>(
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    val volumeKeys: SharedFlow<Int> = _volumeKeys
+
+    /**
      * 表冠增量投递：每个事件原样投递，不做任何累积或离散化。
      * 下游 [CrownScroll] 照搬 f-x：收到即 scrollBy，即时跟手、无阻尼。
      */
     fun pushCrown(delta: Float) {
         if (delta == 0f || !delta.isFinite()) return
         _crownEvents.tryEmit(delta)
+        _rotaryEvents.tryEmit(delta)
+    }
+
+    /** 表冠被映射成按键时投递：只喂滚动，不进 [rotaryEvents]（方向语义不同）。 */
+    fun pushCrownFromKey(delta: Float) {
+        if (delta == 0f || !delta.isFinite()) return
+        _crownEvents.tryEmit(delta)
+    }
+
+    /** 音量键：+1 / -1 */
+    fun pushVolumeKey(step: Int) {
+        if (step == 0) return
+        _volumeKeys.tryEmit(if (step > 0) 1 else -1)
     }
 
     /** 表冠诊断：最近一次收到的原始运动事件，设置页实时显示，帮用户判断哪种模式有效 */

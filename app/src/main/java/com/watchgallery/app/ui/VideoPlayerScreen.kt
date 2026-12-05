@@ -3,6 +3,7 @@ package com.watchgallery.app.ui
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
+import android.media.MediaPlayer
 import android.net.Uri
 import android.view.ViewGroup
 import android.widget.VideoView
@@ -66,7 +67,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.watchgallery.app.data.Photo
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * 视频播放页 —— 全屏播放一个视频，播放控制全部收进底部抽屉。
@@ -85,6 +89,10 @@ fun VideoPlayerScreen(
     isRound: Boolean,
     blurEnabled: Boolean,
     crownEvents: Flow<Float>,
+    /** 只有真转表冠才会有的增量（方向已按设备校准），音量只认这条流 */
+    rotaryEvents: Flow<Float> = emptyFlow(),
+    /** 音量键 +1 / -1（语义化：+ = 加大） */
+    volumeKeys: Flow<Int> = emptyFlow(),
     crownVolume: Boolean,
     onBack: () -> Unit
 ) {
@@ -94,6 +102,8 @@ fun VideoPlayerScreen(
 
     var failed by remember { mutableStateOf(false) }
     var videoView by remember { mutableStateOf<VideoView?>(null) }
+    // MediaPlayer 引用：VideoView.setVolume 未收录进公共 SDK，只能拿到内部 mp 直接设浮点音量
+    var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var prepared by remember { mutableStateOf(false) }
     var wantPlay by remember { mutableStateOf(true) }
     var positionMs by remember { mutableIntStateOf(0) }
@@ -103,24 +113,39 @@ fun VideoPlayerScreen(
     // 抽屉露出（拖动中 / 展开）就暂停；derivedStateOf 保证只在跨阈值时重组，不跟每一帧
     val drawerEngaged by remember { derivedStateOf { drawer.progress.floatValue > 0.002f } }
 
-    // ── 表冠调音量 ──
+    // ── 表冠调音量（应用内 0~100% 无极，1% 一步）──
+    // 系统媒体音量只有十几档（每档 ~6.7%），要 1% 连续只能走播放器自身的浮点音量。
+    // 做法：进入时把系统媒体音量拉满，播放器音量就成了「绝对音量」；初始值取原系统音量的比例，
+    // 进入时的听感保持不变；离开时再把系统音量恢复原值，不污染其他应用。
     val audioManager = remember {
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     }
-    val volumeMax = remember {
+    val sysMax = remember {
         audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
     }
-    var volume by remember {
-        mutableIntStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC))
+    val origSysVolume = remember {
+        audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+    }
+    var appVolume by remember {
+        // 系统音量是「感知档位」，本应用音量是线性滑块 → 用平方曲线换算，
+        // 进入时的响度才和原来一致（amp = v²，所以 v = √(sys/max)）
+        mutableFloatStateOf(sqrt((origSysVolume.toFloat() / sysMax).coerceIn(0f, 1f)))
     }
     // 胶囊提示：显示→淡出。volumeTick 只当计时器的 key —— 连续调音量时即使胶囊
     // 已经可见，也要靠它重新启动「再等 1.5 秒」的计时。
     var volumeVisible by remember { mutableStateOf(false) }
     var volumeTick by remember { mutableIntStateOf(0) }
-    // 表冠增量累积器：一格表冠约 1f，攒够 GRID 才动一档，避免转太快音量乱跳
+    // 表冠增量累积器：把各设备差异极大的 raw 增量攒成「1% 一步」的细粒度输出
     var crownAcc by remember { mutableFloatStateOf(0f) }
     val crownVolumeRef = rememberUpdatedState(crownVolume)
-    val volumeMaxRef = rememberUpdatedState(volumeMax)
+
+    // 进入即拉满系统媒体音量（让 appVolume 成为绝对音量），离开恢复原值
+    DisposableEffect(Unit) {
+        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, sysMax, 0)
+        onDispose {
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, origSysVolume, 0)
+        }
+    }
 
     // 进页面抓一帧喂 VIEWER 通道（视频与大图同属全屏浮层）。VideoView 的 SurfaceView
     // 有可能抓不到画面，但底部把手按下时 ActionDrawer 会再抓一帧、收起后会刷新，交互不受影响。
@@ -165,27 +190,47 @@ fun VideoPlayerScreen(
     }
 
     // 表冠调音量：开关开时独占表冠事件（抽屉列表此时让出表冠）。
-    // 各表模式单格增量差 15 倍（华为 ~15f / OPPO ~1f / 按键 3f），所以按「攒够阈值调一档、
-    // 触发后清零」处理：既不会一格跳好几档，也不会按一次没反应。正向 delta → 音量增
-    // （与按键 VOLUME_UP = +3f 的方向一致）。
-    LaunchedEffect(crownEvents, crownVolume) {
+    // 各表模式单格增量差 15 倍（华为 ~15f / OPPO ~1f / 按键 3f），统一换算成「1% 一步」：
+    // 每攒够 CROWN_VOLUME_GRID 的 raw 就动 1%，累积器保留余量，转得快也不丢步。
+    // 方向：raw 为正 → 音量减小（按这台表的旋转方向校过）。
+    // 注意只订阅 rotaryEvents：按键映射过来的增量和旋转方向相反，混在一起会把「+ 键」变成减音量。
+    LaunchedEffect(rotaryEvents, crownVolume) {
         if (!crownVolume) return@LaunchedEffect
         crownAcc = 0f
-        crownEvents.collect { raw ->
+        rotaryEvents.collect { raw ->
             if (!crownVolumeRef.value || !raw.isFinite() || raw == 0f) return@collect
-            crownAcc += raw
-            if (abs(crownAcc) >= CROWN_VOLUME_GRID) {
-                val step = if (crownAcc > 0f) 1 else -1
-                crownAcc = 0f
-                val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                val next = (cur + step).coerceIn(0, volumeMaxRef.value)
-                if (next != cur) {
-                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
-                    volume = next
+            crownAcc -= raw
+            var changed = false
+            while (abs(crownAcc) >= CROWN_VOLUME_GRID) {
+                val up = crownAcc > 0f
+                crownAcc -= if (up) CROWN_VOLUME_GRID else -CROWN_VOLUME_GRID
+                val next = (appVolume + if (up) 0.01f else -0.01f).coerceIn(0f, 1f)
+                if (next != appVolume) {
+                    appVolume = next
+                    changed = true
                 }
+            }
+            if (changed) volumeTick++
+        }
+    }
+
+    // 音量键：按键标注的 + 就是加大，方向不做任何翻转。
+    // 按键按「下一下」调，步进给大一点（5%），1% 的细调留给表冠。
+    LaunchedEffect(volumeKeys) {
+        volumeKeys.collect { step ->
+            val next = (appVolume + if (step > 0) 0.05f else -0.05f).coerceIn(0f, 1f)
+            if (next != appVolume) {
+                appVolume = next
                 volumeTick++
             }
         }
+    }
+
+    // 应用内音量落到播放器：滑块的百分比是「感知音量」，直接当线性幅度用会
+    // 在最低档就震耳（1% ≈ 半音量）。按平方曲线换算，低档位才够细腻。
+    LaunchedEffect(appVolume, mediaPlayer) {
+        val amp = volumeAmplitude(appVolume)
+        mediaPlayer?.setVolume(amp, amp)
     }
 
     // 胶囊：每次音量变化重新点亮，然后 1.5 秒后淡出
@@ -219,6 +264,10 @@ fun VideoPlayerScreen(
                         setOnPreparedListener { mp ->
                             mp.isLooping = false
                             durationMs = mp.duration
+                            // 先设好应用内音量再置就绪，避免开播瞬间以默认满音量出声
+                            val amp = volumeAmplitude(appVolume)
+                            mp.setVolume(amp, amp)
+                            mediaPlayer = mp
                             prepared = true
                         }
                         setOnCompletionListener {
@@ -373,7 +422,7 @@ fun VideoPlayerScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
-                        imageVector = if (volume == 0) Icons.Filled.VolumeDown else Icons.Filled.VolumeUp,
+                        imageVector = if (appVolume <= 0.001f) Icons.Filled.VolumeDown else Icons.Filled.VolumeUp,
                         contentDescription = "音量",
                         tint = Color.White,
                         modifier = Modifier.size(16.dp)
@@ -386,7 +435,7 @@ fun VideoPlayerScreen(
                             size = size,
                             cornerRadius = r
                         )
-                        val frac = (volume.toFloat() / volumeMax).coerceIn(0f, 1f)
+                        val frac = appVolume.coerceIn(0f, 1f)
                         drawRoundRect(
                             color = Color.White,
                             size = Size(size.width * frac, size.height),
@@ -394,7 +443,7 @@ fun VideoPlayerScreen(
                         )
                     }
                     Text(
-                        "${volume * 100 / volumeMax}%",
+                        "${(appVolume * 100).roundToInt()}%",
                         color = Color.White,
                         fontSize = 12.sp
                     )
@@ -453,11 +502,23 @@ private fun VideoSeekBar(
 }
 
 /**
- * 表冠调音量：攒够多少增量才动一档。
- * 表冠一格约 1f（华为/三星 15 倍放大后单格偏大、OPPO 更小），取 3f 约等于「转两三格加一档」，
- * 音量共 15 档左右，不至于一转就顶到头。
+ * 表冠调音量：攒够多少 raw 增量才走 1%（无极调节）。
+ * 表冠一格约 1f（华为/三星 15 倍放大后单格偏大、OPPO 更小），取 2f 约等于「转一两格走 1%」，
+ * 华为一格约 7~8%，OPPO 约 0.5%，转得动又不至于一扭到底。
  */
-private const val CROWN_VOLUME_GRID = 3f
+private const val CROWN_VOLUME_GRID = 2f
+
+/**
+ * 感知音量 → 播放器线性幅度。
+ *
+ * 人耳对响度是对数感知，而 MediaPlayer.setVolume 收的是线性幅度：
+ * 0.01 的幅度听起来已经有满音量的一半以上，所以 1% 会「炸耳」、0→1 之间像断崖。
+ * 取平方（每降一半约 -12dB 的听感）后，低档位步进才细腻。
+ */
+private fun volumeAmplitude(v: Float): Float {
+    val x = v.coerceIn(0f, 1f)
+    return x * x
+}
 
 private fun formatMs(ms: Int): String {
     val total = (ms / 1000).coerceAtLeast(0)

@@ -204,16 +204,29 @@ class MainActivity : ComponentActivity() {
     /** 方向键 / 音量键兜底（部分表把表冠映射成按键，无滚轮事件） */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         when (keyCode) {
-            KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_DPAD_UP,
-            KeyEvent.KEYCODE_PAGE_UP -> {
-                viewModel.reportCrownDebug("key=$keyCode（表冠映射为按键）")
-                dispatchCrown(3f * crownSpeed)
+            KeyEvent.KEYCODE_VOLUME_UP -> {
+                viewModel.reportCrownDebug("key=$keyCode（音量键 +）")
+                // 音量键：给视频页「加大」，同时保留按键滚动（部分表把表冠映射成音量键）
+                viewModel.pushVolumeKey(1)
+                viewModel.pushCrownFromKey(3f * crownSpeed)
                 return true
             }
-            KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_DPAD_DOWN,
+            KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                viewModel.reportCrownDebug("key=$keyCode（音量键 -）")
+                viewModel.pushVolumeKey(-1)
+                viewModel.pushCrownFromKey(-3f * crownSpeed)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_UP,
+            KeyEvent.KEYCODE_PAGE_UP -> {
+                viewModel.reportCrownDebug("key=$keyCode（表冠映射为按键）")
+                viewModel.pushCrownFromKey(3f * crownSpeed)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN,
             KeyEvent.KEYCODE_PAGE_DOWN -> {
                 viewModel.reportCrownDebug("key=$keyCode（表冠映射为按键）")
-                dispatchCrown(-3f * crownSpeed)
+                viewModel.pushCrownFromKey(-3f * crownSpeed)
                 return true
             }
         }
@@ -673,6 +686,8 @@ private fun AppNavigation(
                         isRound = isRound,
                         blurEnabled = blurBackdrop,
                         crownEvents = layerCrown,
+                        rotaryEvents = if (interactive && !settingsOpen) viewModel.rotaryEvents else emptyFlow(),
+                        volumeKeys = if (interactive && !settingsOpen) viewModel.volumeKeys else emptyFlow(),
                         crownVolume = crownVolume,
                         onBack = { if (interactive) goBack() }
                     )
