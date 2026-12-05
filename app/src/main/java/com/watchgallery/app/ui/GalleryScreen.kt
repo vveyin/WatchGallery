@@ -99,6 +99,7 @@ import com.watchgallery.app.theme.AppColors
 import com.watchgallery.app.util.CrashLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -164,7 +165,13 @@ fun GalleryScreen(
     onPhotoClick: (Photo) -> Unit,
     onVideoClick: (Photo) -> Unit = {},
     onOpenSettings: () -> Unit = {},
-    onCheckUpdate: () -> Unit = {}
+    onCheckUpdate: () -> Unit = {},
+    /**
+     * 设置抽屉是否**还盖着屏幕**（含正在滑入 / 滑出的过程，不只是「设置开着」）。
+     * 盖着时不演列数动画，等抽屉真正离开屏幕再演 —— 否则动画会在抽屉背后演完，
+     * 露出来时已经是最终列数，看起来就是瞬间跳变。
+     */
+    settingsOpen: Boolean = false
 ) {
     val context = LocalContext.current
     // 多选「加入图集」浮层要自己抓一帧当毛玻璃底，需要 window
@@ -217,6 +224,15 @@ fun GalleryScreen(
             showCollectionDetail = false
         }
     }
+    // 图集首页 / 详情之间的横向进度（0 = 详情不在；屏宽 = 详情完全铺满）。
+    // 首页始终在组合里，靠这条进度做「跟手缩小、变暗」，进出详情都不重建首页。
+    val collectionSwipe = remember { Animatable(0f) }
+    val collectionSwipeScope = rememberCoroutineScope()
+    // 入场动画是否已把进度摆到右缘外。没摆好之前，首页不能按进度做缩放 ——
+    // 那一刻进度还是 0，会算成「详情已完全铺满」，首页直接瞬移到 0.90/半透明的终态，
+    // 下一帧再跳回原样重新演，看起来就是点击后图集「瞬移到返回动画开始的位置」。
+    var collectionEntered by remember { mutableStateOf(false) }
+    if (!collectionDetail) collectionEntered = false
 
     // 三屏：0 = 图集，1 = 图片，2 = 视频。共同展示开启时只有前两屏（图片里已含视频）。
     // 初始停在「主页设置」选的那一屏：选图集就从图集开始，选图片列表就从图片开始。
@@ -298,6 +314,23 @@ fun GalleryScreen(
     var collectionMenu by remember { mutableStateOf<CollectionEntry?>(null) }
     var pendingDeleteCollection by remember { mutableStateOf<CollectionEntry?>(null) }
     var renameCollectionTarget by remember { mutableStateOf<CollectionEntry?>(null) }
+    // 图集多选：与图片多选同一套交互（点右上角复选圈 / 划过连选 / 底部操作栏）
+    var collectionSelectionMode by remember { mutableStateOf(false) }
+    var selectedCollectionIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // 多选中切到文件夹形式（会在设置抽屉里改）：磁贴网格没了，多选也没有意义，直接退出
+    LaunchedEffect(collectionMode) {
+        if (collectionMode != CollectionViewMode.TILE) {
+            collectionSelectionMode = false
+            selectedCollectionIds = emptySet()
+        }
+    }
+    // 多选时按系统返回：先退出多选，而不是退出应用（详情打开时先退详情，交给全局返回）
+    androidx.activity.compose.BackHandler(
+        enabled = collectionSelectionMode && !collectionDetail
+    ) {
+        collectionSelectionMode = false
+        selectedCollectionIds = emptySet()
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -405,6 +438,7 @@ fun GalleryScreen(
                                         ScalingPhotoList(
                                             items = folderPhotos,
                                             columns = gridColumns,
+                                            columnsObscured = settingsOpen,
                                             onColumnsChanged = { viewModel.setGridColumns(it) },
                                             // 表冠只驱动当前显示的那页
                                             crownEvents = if (pagerState.currentPage == viewModel.PAGE_IMAGES) crownEvents else emptyFlow(),
@@ -450,6 +484,7 @@ fun GalleryScreen(
                             items = photos,
                             title = "照片 · $totalCount",
                             columns = gridColumns,
+                                            columnsObscured = settingsOpen,
                             onColumnsChanged = { viewModel.setGridColumns(it) },
                             crownEvents = if (pagerState.currentPage == viewModel.PAGE_IMAGES) crownEvents else emptyFlow(),
                             animateGifs = animateGifs,
@@ -511,6 +546,7 @@ fun GalleryScreen(
                                         ScalingPhotoList(
                                             items = videoFolderPhotos,
                                             columns = gridColumns,
+                                            columnsObscured = settingsOpen,
                                             onColumnsChanged = { viewModel.setGridColumns(it) },
                                             crownEvents = if (pagerState.currentPage == viewModel.PAGE_VIDEOS) crownEvents else emptyFlow(),
                                             animateGifs = animateGifs,
@@ -561,6 +597,7 @@ fun GalleryScreen(
                             items = videoPhotos,
                             title = "视频 · ${videoPhotos.size}",
                             columns = gridColumns,
+                                            columnsObscured = settingsOpen,
                             onColumnsChanged = { viewModel.setGridColumns(it) },
                             crownEvents = if (pagerState.currentPage == viewModel.PAGE_VIDEOS) crownEvents else emptyFlow(),
                             animateGifs = animateGifs,
@@ -604,6 +641,16 @@ fun GalleryScreen(
                             pinchEnabled = tilePinch,
                             onOpen = { viewModel.openCollection(it.id) },
                             onLongPress = { collectionMenu = it },
+                            selectionMode = collectionSelectionMode,
+                            selectedIds = selectedCollectionIds,
+                            onToggleSelect = { id ->
+                                selectedCollectionIds =
+                                    if (id in selectedCollectionIds) selectedCollectionIds - id
+                                    else selectedCollectionIds + id
+                            },
+                            onSelectDrag = { ids ->
+                                selectedCollectionIds = selectedCollectionIds + ids
+                            },
                             onResize = { entry, c, r, nc, nr, layout ->
                                 viewModel.commitTileResize(entry.id, c, r, nc, nr, layout)
                             },
@@ -643,18 +690,64 @@ fun GalleryScreen(
                 }
 
                 // ── 图集页（第一屏）：图集列表；点进某个图集后是它的照片网格 ──
+                // 图集首页始终是同一个组合（进出详情都不重建）。
+                // 旧写法把首页塞进 SwipeBackContainer 的 backContent：进详情时整张磁贴网格
+                // 会被重新组合一次，封面图重新走 Coil 请求 —— 第一帧还没拿到固有尺寸，
+                // ContentScale.Crop 退化成一比一拉伸，就是「封面横向压扁闪一帧」。
+                // 现在首页原地不动，详情只作为上层盖上来，缩/暗仍读同一条进度。
                 val collectionPage: @Composable () -> Unit = {
-                    if (openCollectionId != null) {
-                        SwipeBackContainer(
-                            onBack = { viewModel.closeCollection() },
-                            // 与文件夹详情同款：从右缘推入，底层列表同步放大回正
-                            animateEnter = true,
-                            backContent = {
-                                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-                                    collectionHomeContent(emptyFlow())
+                    val swipePx = with(LocalDensity.current) {
+                        LocalConfiguration.current.screenWidthDp.dp.toPx()
+                    }.coerceAtLeast(1f)
+                    Box(Modifier.fillMaxSize()) {
+                        // 底层：图集首页。详情滑入 / 右划时跟手缩小、变暗（与 SwipeBack 同款曲线），
+                        // 详情关掉后再缓动回 1.0。
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    // 只有详情在场、且入场进度已摆好时才做「缩小 + 变暗」；
+                                    // 详情一关就恢复原样。
+                                    if (collectionDetail && collectionEntered) {
+                                        val p = (collectionSwipe.value / swipePx).coerceIn(0f, 1f)
+                                        val eased = 1f - (1f - p) * (1f - p)
+                                        val sc = 0.90f + 0.10f * eased
+                                        scaleX = sc
+                                        scaleY = sc
+                                        translationX = -swipePx * 0.05f * (1f - eased)
+                                        alpha = 0.65f + 0.35f * eased
+                                    } else {
+                                        scaleX = 1f
+                                        scaleY = 1f
+                                        translationX = 0f
+                                        alpha = 1f
+                                    }
                                 }
-                            },
-                            content = {
+                        ) {
+                            collectionHomeContent(
+                                if (collectionDetail) emptyFlow()
+                                else if (pagerState.currentPage == viewModel.PAGE_COLLECTIONS) crownEvents
+                                else emptyFlow()
+                            )
+                        }
+
+                        if (collectionDetail) {
+                            // 顶层：图集详情。与文件夹详情同款：从右缘推入、右划返回。
+                            // 入栈进度写进共享的 collectionSwipe，底层首页读它做同款缩放。
+                            SwipeBackContainer(
+                                onBack = {
+                                    viewModel.closeCollection()
+                                    // 进度归零，下次进详情从 0 开始。
+                                    // 此时详情已出栈，首页不再读这条进度，归零不会闪。
+                                    collectionSwipeScope.launch { collectionSwipe.snapTo(0f) }
+                                },
+                                animateEnter = true,
+                                offsetX = collectionSwipe,
+                                // 入场进度摆到右缘外之后再让首页开始跟手缩放
+                                onEnterStart = { collectionEntered = true },
+                                // 底层就是上面那份常驻的图集首页，这里留空
+                                backContent = {},
+                                content = {
                                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                                     // 用「图集条目里记的张数」兜一层：切进来那一帧照片列表
                                     // 还没算完（StateFlow 才刚 emit），只看 isEmpty() 会闪一下「图集为空」。
@@ -665,6 +758,7 @@ fun GalleryScreen(
                                         ScalingPhotoList(
                                             items = collectionPhotos,
                                             columns = gridColumns,
+                                            columnsObscured = settingsOpen,
                                             onColumnsChanged = { viewModel.setGridColumns(it) },
                                             // 抽屉 / 详细信息弹窗开着时让出表冠，否则转一下会同时滚两处
                                             crownEvents = if (collectionDrawerVisible || showCollectionDetail) emptyFlow()
@@ -701,12 +795,9 @@ fun GalleryScreen(
                                         )
                                     }
                                 }
-                            }
-                        )
-                    } else {
-                        collectionHomeContent(
-                            if (pagerState.currentPage == viewModel.PAGE_COLLECTIONS) crownEvents else emptyFlow()
-                        )
+                                }
+                            )
+                        }
                     }
                 }
 
@@ -718,7 +809,7 @@ fun GalleryScreen(
                 // 滑过去时列表结构、缩略图请求都已就绪，不会滑到一半才开始建树。
                 HorizontalPager(
                     state = pagerState,
-                    userScrollEnabled = !selectionMode && !collectionDetail,
+                    userScrollEnabled = !selectionMode && !collectionSelectionMode && !collectionDetail,
                     beyondBoundsPageCount = 1
                 ) { page ->
                     Box(Modifier.fillMaxSize()) {
@@ -832,6 +923,30 @@ fun GalleryScreen(
             )
         }
 
+        // 图集多选：底部操作栏（与图片多选同一个组件、同一套出入动画）
+        AnimatedVisibility(
+            visible = collectionSelectionMode && !collectionDetail &&
+                pagerState.currentPage == viewModel.PAGE_COLLECTIONS,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = slideInVertically(tween(200)) { it } + fadeIn(tween(160)),
+            exit = slideOutVertically(tween(150)) { it } + fadeOut(tween(120))
+        ) {
+            SelectionBar(
+                selectedCount = selectedCollectionIds.size,
+                unit = "个图集",
+                onDelete = {
+                    viewModel.deleteCollections(selectedCollectionIds)
+                    collectionSelectionMode = false
+                    selectedCollectionIds = emptySet()
+                },
+                onCancel = {
+                    collectionSelectionMode = false
+                    selectedCollectionIds = emptySet()
+                },
+                modifier = Modifier
+            )
+        }
+
         // 多选「加入图集」浮层：盖在多选栏之上，二级菜单入场动画
         if (showAddToCollection && selectionMode) {
             AddSelectedToCollectionOverlay(
@@ -928,6 +1043,19 @@ fun GalleryScreen(
                 cancelLabel = "取消",
                 onCancel = { collectionMenu = null }
             ) {
+                FolderMenuAction(
+                    icon = Icons.Filled.Checklist,
+                    label = "多选"
+                ) {
+                    collectionMenu = null
+                    // 文件夹形式没有多选界面，先切到磁贴（磁贴是默认形式，支持框选）
+                    if (collectionMode != CollectionViewMode.TILE) {
+                        viewModel.setCollectionMode(CollectionViewMode.TILE)
+                    }
+                    selectedCollectionIds = setOf(target.id)
+                    collectionSelectionMode = true
+                }
+                Spacer(Modifier.height(6.dp))
                 FolderMenuAction(
                     icon = Icons.Filled.VisibilityOff,
                     label = "隐藏"
@@ -1303,6 +1431,7 @@ private fun Modifier.pointerPinchColumns(
     enabled: Boolean,
     scope: CoroutineScope,
     displayColumns: androidx.compose.runtime.MutableFloatState,
+    layoutColumns: androidx.compose.runtime.MutableIntState,
     pinching: androidx.compose.runtime.MutableState<Boolean>,
     haptics: () -> Unit,
     onSnap: (Int) -> Unit
@@ -1329,7 +1458,7 @@ private fun Modifier.pointerPinchColumns(
                         animate(
                             initialValue = from,
                             targetValue = target.toFloat(),
-                            animationSpec = tween(200, easing = FastOutSlowInEasing)
+                            animationSpec = tween(220, easing = FastOutSlowInEasing)
                         ) { value, _ -> displayColumns.floatValue = value }
                         onSnap(target)
                     }
@@ -1346,7 +1475,12 @@ private fun Modifier.pointerPinchColumns(
             val dist = (pressed[0].position - pressed[1].position).getDistance().coerceAtLeast(1f)
             val ratio = dist / startDist
             // 张开 ratio>1 → 列数减少（图片变大）；捏合 ratio<1 → 列数增加
-            displayColumns.floatValue = (startColumns / ratio).coerceIn(1f, 10f)
+            val v = (startColumns / ratio).coerceIn(1f, 10f)
+            displayColumns.floatValue = v
+            // 布局列数跟手更新：ceil(视觉列数)，超出的那一列被裁在屏幕右缘之外。
+            // 捏合期间两列数字始终一致（视觉列数的小数部分就是「露出多少」），
+            // 因此格宽 = 屏宽 / 视觉列数，是一帧一帧连续变大的，不存在重排跳变。
+            layoutColumns.intValue = ceil(v).toInt().coerceIn(1, 10)
             // 接管这串指针：阻止 LazyGrid 把它当成滚动
             event.changes.forEach { it.consume() }
         }
@@ -1384,7 +1518,9 @@ internal fun ScalingPhotoList(
     /** 视频缩略图取帧器；仅 when item.isVideo 时调用。返回 null 时显示占位色块 */
     videoThumb: ((Photo, Int) -> android.graphics.Bitmap?)? = null,
     /** 列表顶部标题（跨整行）。null 不显示。图集 / 文件夹详情不传。 */
-    title: String? = null
+    title: String? = null,
+    /** 被设置抽屉盖住：列数变化先记住旧值，等抽屉收起再动画，避免动画在背后演完 */
+    columnsObscured: Boolean = false
 ) {
     val gridState = rememberLazyGridState()
     val density = LocalDensity.current
@@ -1401,10 +1537,13 @@ internal fun ScalingPhotoList(
     val displayColumns = remember { mutableFloatStateOf(columns.toFloat()) }
     // 外部（设置项 / 其它页面）改了列数时同步过来；捏合进行中不同步，避免打架
     val pinching = remember { mutableStateOf(false) }
-    LaunchedEffect(columns) {
-        if (!pinching.value) displayColumns.floatValue = columns.toFloat()
-    }
-    val layoutColumns by remember { derivedStateOf { ceil(displayColumns.floatValue).toInt().coerceIn(1, 10) } }
+    // 真实布局列数（整数）。它是**独立状态**，不再由 displayColumns 派生：
+    //  - 捏合时跟着 ceil(displayColumns) 走（跟手，允许最后一列部分出屏）；
+    //  - 外部改列数时**立刻**切到新列数，再由 displayColumns 从旧视觉列数动画追上来。
+    // 这样图形尺寸的变化全程由真实布局宽度驱动（格子真的在变大变小，图片被重新
+    // 裁剪而不是位图拉伸），和图集磁贴的 cellSize 动画是同一种做法。
+    val layoutColumnsState = remember { mutableIntStateOf(columns) }
+    val layoutColumns = layoutColumnsState.intValue
 
     // 卡片圆角随视觉列数等比缩放：单元格宽度 ∝ 1/displayColumns，圆角按相同比例变化，
     // 于是整个卡片轮廓（含圆角）看起来是等比例放大/缩小的，而不是图变小了圆角却不变。
@@ -1427,6 +1566,48 @@ internal fun ScalingPhotoList(
 
     // 每张照片的屏幕矩形（px），供滑动刷选判定命中用。key = uri 字符串。
     val cellRects = remember { mutableMapOf<String, Rect>() }
+
+    // 外部（设置滑杆 / 其他页面）改列数：
+    //  1. 布局列数**立刻**切到新值 —— 位置重排从这一刻开始（placement 动画补上）；
+    //  2. 视觉列数 displayColumns 用 220ms 从旧值动画到新值 —— 格子宽度 = 屏宽 / displayColumns
+    //     真的从旧尺寸变到新尺寸（不是位图缩放），图片全程被真实裁剪。
+    // 尺寸和位置同一帧起跑、同一条缓动、同样 220ms，合起来才是磁贴那种「边移动边缩放」。
+    // 被设置抽屉盖着时先直接跳（反正看不见），等抽屉真滑走再补演，否则演在背后等于没演。
+    var pendingCols by remember { mutableStateOf<Float?>(null) }
+    // 这条动画要能被「用户开始捏合」打断：否则捏合已经按手指改了列数，
+    // 旧动画协程还在往回写 displayColumns，两边打架（表现是捏合时格子忽大忽小）。
+    var colsJob by remember { mutableStateOf<Job?>(null) }
+    LaunchedEffect(pinching.value) {
+        if (pinching.value) colsJob?.cancel()
+    }
+    LaunchedEffect(columns, columnsObscured) {
+        val target = columns.toFloat()
+        if (columnsObscured) {
+            if (pendingCols == null && displayColumns.floatValue != target) {
+                pendingCols = displayColumns.floatValue
+            }
+            layoutColumnsState.intValue = columns
+            displayColumns.floatValue = target
+            return@LaunchedEffect
+        }
+        val from = pendingCols
+        pendingCols = null
+        layoutColumnsState.intValue = columns
+        if (from != null && from != target) displayColumns.floatValue = from
+        val start = displayColumns.floatValue
+        if (start == target) return@LaunchedEffect
+        colsJob?.cancel()
+        colsJob = launch {
+            animate(
+                initialValue = start,
+                targetValue = target,
+                animationSpec = tween(220, easing = FastOutSlowInEasing)
+            ) { value, _ ->
+                // 中途开始捏合就立刻让位（捏合自己会接管 displayColumns）
+                if (!pinching.value) displayColumns.floatValue = value
+            }
+        }
+    }
 
     // 每张照片当前那个已解码的缩略图 painter：多选覆盖层里点开大图时，
     // 大图页要拿它当入场动画的第一帧（此时网格 item 的组合可能已被复用）。
@@ -1546,6 +1727,7 @@ internal fun ScalingPhotoList(
                     enabled = !selectionMode,
                     scope = scope,
                     displayColumns = displayColumns,
+                    layoutColumns = layoutColumnsState,
                     pinching = pinching,
                     haptics = {},
                     onSnap = { snapped -> onColumnsChanged(snapped) }
@@ -1608,7 +1790,11 @@ internal fun ScalingPhotoList(
                 // 缩略图：按单元格像素解码（不按原图），GIF 是否动由设置决定。
                 // 关闭动图时强制走 BitmapFactoryDecoder —— 它只解第一帧，
                 // 于是列表里是静态封面，点开看大图仍然是动的。
-                val cellPx = (screenWidthPx / displayColumns.floatValue).toInt().coerceAtLeast(96)
+                //
+                // 尺寸按「目标列数」算，不用动画中的 displayColumns：后者每帧都在变，
+                // 会让每个可见格子每一帧都发一次新的 Coil 请求（一路重新解码），
+                // 列数动画被解码卡成一段一段，看着就像还是在跳变。
+                val cellPx = (screenWidthPx / columns.toFloat()).toInt().coerceAtLeast(96)
                 // 视频：Coil 解不了视频 Uri，单独在 IO 线程取首帧做缩略图；图片仍走 Coil。
                 // key 里只能放「数据相关」的值（uri / 格子像素）：把取帧 lambda 也当 key 的话，
                 // 外层每次重组都会换一个 lambda 实例，produceState 就被重启、首帧重解一遍。
@@ -1658,10 +1844,10 @@ internal fun ScalingPhotoList(
                 }
                 Box(
                     modifier = Modifier
-                        // 位置动画：捏合缩放改列数时，照片会平滑地挪到新格子里，而不是硬跳。
-                        // v0.83 曾因闪退临时移除，但那次闪退的真正原因是外层 BoxWithConstraints
-                        // （SubcomposeLayout 在测量阶段重入布局），v0.84 换成普通 Box 后已根治，
-                        // 这里恢复动画。
+                        // 位置：交给 LazyGrid 自己的 placement 动画（跨列/跨行换位时从旧格滑到新格）。
+                        // 尺寸：由 layoutColumns + displayColumns 驱动的**真实布局宽度**负责，
+                        // 和 placement 同一帧起跑、同一条 220ms 缓动 —— 这才是磁贴那种
+                        // 「边移动边缩放」，而不是「先跳大小再滑位置」。
                         .animateItemPlacement(tween(220, easing = FastOutSlowInEasing))
                         .fillMaxWidth()
                         .aspectRatio(1f)
@@ -1673,7 +1859,8 @@ internal fun ScalingPhotoList(
                             leftX.floatValue = pos.x
                             cellWidth.floatValue = w.coerceAtLeast(1f)
                             measured.value = true
-                            cellRects[photo.uri.toString()] = Rect(pos.x, pos.y, pos.x + w, pos.y + h)
+                            val r = Rect(pos.x, pos.y, pos.x + w, pos.y + h)
+                            cellRects[photo.uri.toString()] = r
                         }
                         .graphicsLayer {
                             gridState.firstVisibleItemIndex
@@ -1709,6 +1896,9 @@ internal fun ScalingPhotoList(
                                 scaleY = 0.88f + 0.12f * a
                             }
                         }
+                        // 尺寸不再用位图缩放补间：格子宽度由 displayColumns 驱动真实布局，
+                        // 每一帧都是「真的变宽/变窄」，图片被重新裁剪而不是拉伸，
+                        // 和图集磁贴的 cellSize 动画是同一套观感（也不会糊）。
                         .then(
                             Modifier
                                 // ── A：长按成立后，手指不用抬起就能直接接着滑动多选 ──
@@ -1986,7 +2176,9 @@ private fun SelectionBar(
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
     /** 非空才显示「加入图集」的 + 按钮。回收站不传，那里就没有这个按钮。 */
-    onAddToCollection: (() -> Unit)? = null
+    onAddToCollection: (() -> Unit)? = null,
+    /** 数量单位：图片是「张」，图集多选传「个图集」。 */
+    unit: String = "张"
 ) {
     Row(
         modifier = modifier
@@ -2000,7 +2192,7 @@ private fun SelectionBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text("已选 $selectedCount 张", fontSize = 11.sp,
+        Text("已选 $selectedCount $unit", fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurface)
         // 加入图集：删除键左边的 + 号
         if (onAddToCollection != null) {

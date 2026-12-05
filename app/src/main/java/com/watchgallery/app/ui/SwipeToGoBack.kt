@@ -45,6 +45,9 @@ import kotlin.math.abs
  * @param animateEnter 进这一屏时播一遍「从右侧推入」：顶层从屏幕右缘滑进来，
  *  底层（[backContent]）同时从缩小变暗的状态放大回正 —— 就是右划返回的**逆向预览**。
  *  文件夹详情、图集详情都靠它拿到同一个入场动画（同一个容器 = 同一套曲线）。
+ * @param onEnterStart 入场动画真正开始（进度已摆到屏幕右缘外）时回调。
+ *  外层若自己画了常驻底层并读 [offsetX] 做缩放，必须等这个回调之后才按进度变换，
+ *  否则第一帧进度还是 0，底层会先「瞬移」到缩小态再跳回来。
  */
 @Composable
 fun SwipeBackContainer(
@@ -52,7 +55,8 @@ fun SwipeBackContainer(
     backContent: @Composable () -> Unit,
     content: @Composable () -> Unit,
     offsetX: Animatable<Float, AnimationVector1D>? = null,
-    animateEnter: Boolean = false
+    animateEnter: Boolean = false,
+    onEnterStart: () -> Unit = {}
 ) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -69,9 +73,13 @@ fun SwipeBackContainer(
         // entered 之前顶层 alpha 记 0 —— 否则第一帧会以 ox=0 满屏画一次，
         // 下一帧才跳到右缘，看上去就是「闪一下再滑进来」。
         var entered by remember { mutableStateOf(!animateEnter) }
+        val enterStartS = androidx.compose.runtime.rememberUpdatedState(onEnterStart)
         LaunchedEffect(widthPx, animateEnter) {
             if (!animateEnter || entered) return@LaunchedEffect
             ox.snapTo(widthPx)
+            // 先告诉外面「进度已经摆到右缘外」，再把它置为已入场：
+            // 外层常驻底层在同一帧就能拿到正确的起点，不会先缩一下再弹回。
+            enterStartS.value()
             entered = true
             ox.animateTo(0f, tween(240, easing = FastOutSlowInEasing))
         }

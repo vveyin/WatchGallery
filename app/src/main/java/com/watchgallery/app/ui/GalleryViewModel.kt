@@ -13,6 +13,8 @@ import com.watchgallery.app.data.CollectionEntry
 import com.watchgallery.app.data.CollectionStore
 import com.watchgallery.app.data.CrownMode
 import com.watchgallery.app.data.CrownPrefs
+import com.watchgallery.app.data.MAX_TILE_COLS
+import com.watchgallery.app.data.MAX_TILE_ROWS
 import com.watchgallery.app.data.FolderEntry
 import com.watchgallery.app.data.MediaCollection
 import com.watchgallery.app.data.MediaRepository
@@ -398,8 +400,9 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 changed = true
             }
             if (c.id == id) {
-                val cc = cols.coerceIn(1, 3)
-                val rr = rows.coerceIn(1, 3)
+                // 最宽 = 网格当前列数（最多 6 列）；高度不限
+                val cc = cols.coerceIn(1, minOf(_tileColumns.value, MAX_TILE_COLS))
+                val rr = rows.coerceIn(1, MAX_TILE_ROWS)
                 val x = col.coerceAtLeast(0)
                 val y = row.coerceAtLeast(0)
                 if (n.spanCols != cc || n.spanRows != rr || n.col != x || n.row != y) {
@@ -414,12 +417,12 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 磁贴网格每排的列数（1~6），设置里可以拉滑杆，也可以双指捏合 */
     private val _tileColumns = MutableStateFlow(
-        prefs.getInt("tile_columns", 2).coerceIn(1, 6)
+        prefs.getInt("tile_columns", 2).coerceIn(1, MAX_TILE_COLS)
     )
     val tileColumns: StateFlow<Int> = _tileColumns
 
     fun setTileColumns(columns: Int) {
-        val c = columns.coerceIn(1, 6)
+        val c = columns.coerceIn(1, MAX_TILE_COLS)
         if (_tileColumns.value == c) return
         _tileColumns.value = c
         prefs.edit().putInt("tile_columns", c).apply()
@@ -547,6 +550,17 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         _deleteToast.value = "已删除图集「${target.name}」，照片未删除，可在设置抽屉撤销"
     }
 
+    /** 图集多选：一次删掉多个。照片不受影响，整批删除不提供撤销。 */
+    fun deleteCollections(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val removed = _collections.value.filter { it.id in ids }
+        if (removed.isEmpty()) return
+        updateCollections(_collections.value.filter { it.id !in ids })
+        if (_openCollection.value in ids) _openCollection.value = null
+        _collectionUndo.value = null
+        _deleteToast.value = "已删除 ${removed.size} 个图集，照片未删除"
+    }
+
     fun undoCollectionDelete() {
         val target = _collectionUndo.value ?: return
         _collectionUndo.value = null
@@ -612,7 +626,9 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                         count = members.size,
                         cover = members.maxByOrNull { it.dateAdded },
                         createdAt = c.createdAt,
-                        covers = members.sortedByDescending { it.dateAdded }.take(9),
+                        // 封面拼贴不再截断：磁贴多大就铺多少格（最多 spanCols×spanRows 张）。
+                        // 之前固定 take(9)，把图集拉成 6×3 这种大块时右下角会空一片。
+                        covers = members.sortedByDescending { it.dateAdded },
                         spanCols = c.spanCols,
                         spanRows = c.spanRows,
                         col = c.col,

@@ -7,20 +7,29 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.absoluteOffset
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -58,6 +67,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.rememberAsyncImagePainter
 import com.watchgallery.app.data.CollectionEntry
+import com.watchgallery.app.data.MAX_TILE_COLS
+import com.watchgallery.app.data.MAX_TILE_ROWS
 import com.watchgallery.app.data.Photo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -70,14 +81,16 @@ import kotlin.math.roundToInt
 /**
  * 图集磁贴网格。
  *
- * 每个图集占 spanCols×spanRows 个格子（1×1 / 2×2 / 2×3 …），位置是**格子坐标**（col,row），
+ * 每个图集占 spanCols×spanRows 个格子（最宽占满当前列数，最多 6 列；高度不限），位置是**格子坐标**（col,row），
  * 不是流式排布：所以四周可以留空，空的列永远保留；
  * 只有**一整行都没有磁贴**时才把这一行去掉（下面的整体上移）。
  *
- * 调整尺寸：长按出白框（四边中点白点）→ 不松手继续拖，或松手后拖框内任意位置：
- *  - 拖右边 → 左边缘固定，向右长长；拖左边 → 右边缘固定，左边缘跟着手指走；
- *  - 上边同理（下边缘固定）。
- * 往别的磁贴方向长会被挡住（不会挤走别人），点框外任意位置收起白框。
+ * 交互：
+ *  - 长按磁贴出白框，不松手继续拖 = **移动**图集（整体换格子，尺寸不变）；
+ *  - 白框出现后，按住框内任意位置拖动同样只移动，不会改尺寸；
+ *  - 改尺寸**只能**按住四边中点的白点拖：拖右边 → 左边缘固定，拖左边 → 右边缘固定，上下同理；
+ *  - 点框外任意位置收起白框。
+ * 移动/放大压到别的磁贴时，对方往下让位（不会挤走别人）。
  */
 @Composable
 fun CollectionTileGrid(
@@ -92,6 +105,12 @@ fun CollectionTileGrid(
     onLongPress: (CollectionEntry) -> Unit,
     /** 松手时提交：自身新位置/尺寸 + 整个网格的最终坐标（行压缩后会变） */
     onResize: (CollectionEntry, Int, Int, Int, Int, Map<String, Pair<Int, Int>>) -> Unit,
+    /** 多选模式：点磁贴看详情、点右上角复选圈切换选中、划过即连选 */
+    selectionMode: Boolean = false,
+    selectedIds: Set<String> = emptySet(),
+    onToggleSelect: (String) -> Unit = {},
+    /** 划选：一次把划过的图集 id 全部报上来（由外部并入已选） */
+    onSelectDrag: (List<String>) -> Unit = {},
     /** 网格上方的固定内容（标题 + 新建按钮）。 */
     header: @Composable () -> Unit = {}
 ) {
@@ -105,7 +124,7 @@ fun CollectionTileGrid(
         if (!pinching.value) displayColumns.floatValue = columns.toFloat()
     }
     val layoutColumns by remember {
-        derivedStateOf { ceil(displayColumns.floatValue).toInt().coerceIn(1, 6) }
+        derivedStateOf { ceil(displayColumns.floatValue).toInt().coerceIn(1, MAX_TILE_COLS) }
     }
 
     var resizingId by remember { mutableStateOf<String?>(null) }
@@ -114,7 +133,7 @@ fun CollectionTileGrid(
     // 网格左上角在窗口中的位置，用来把磁贴坐标换算到整屏手势层
     var rootPos by remember { mutableStateOf(Offset.Zero) }
     var gridPos by remember { mutableStateOf(Offset.Zero) }
-    val cardDrag = remember { DragState() }
+    val cardMove = remember { MoveState() }
 
     val scrollState = rememberScrollState()
     CrownScroll(crownEvents) { step ->
@@ -171,6 +190,12 @@ fun CollectionTileGrid(
             preview = null
         }
 
+        /** 移动结束：尺寸不变，只写新位置。 */
+        fun commitMove(id: String, col: Int, row: Int) {
+            val cur = placements.firstOrNull { it.entry.id == id } ?: return
+            commitResize(id, col, row, cur.cols, cur.rows)
+        }
+
         /** 收起白框：这时才做行压缩（整行没磁贴就删掉），并把最终坐标落盘。 */
         fun exitResize() {
             val id = resizingId ?: return
@@ -190,7 +215,7 @@ fun CollectionTileGrid(
                 .fillMaxSize()
                 .verticalScroll(scrollState, enabled = resizingId == null)
                 .pointerPinchColumnsTiles(
-                    enabled = resizingId == null && pinchEnabled,
+                    enabled = resizingId == null && pinchEnabled && !selectionMode,
                     scope = scope,
                     displayColumns = displayColumns,
                     pinching = pinching,
@@ -236,45 +261,90 @@ fun CollectionTileGrid(
                                 cols = p.cols,
                                 rows = p.rows,
                                 resizing = resizingId == p.entry.id,
+                                selectionMode = selectionMode,
+                                selected = p.entry.id in selectedIds,
+                                onToggleSelect = { onToggleSelect(p.entry.id) },
                                 onOpen = { onOpen(p.entry) },
                                 onEnterResize = { resizingId = p.entry.id },
                                 onMenu = {
                                     resizingId = p.entry.id
                                     onLongPress(p.entry)
                                 },
-                                onExitResize = { exitResize() },
-                                // 出框后不松手直接拖：坐标换成网格坐标，和整屏手势层同一套算法
-                                onResizeDragStart = { local ->
-                                    val cur = placements.firstOrNull { it.entry.id == resizingId }
+                                // 长按出框后不松手直接拖：这是「移动」，不是改尺寸。
+                                // 位置一律用 root 坐标算，卡片本身在动也不会产生反馈抖动。
+                                // 传进来的是窗口坐标（卡片自己换算好的）
+                                onMoveStart = { root ->
+                                    val id = resizingId ?: p.entry.id
+                                    val cur = placements.firstOrNull { it.entry.id == id }
                                     if (cur != null) {
-                                        val r = tileRect(cur, gapPx, unitPx, cellPx)
-                                        cardDrag.begin(
-                                            Offset(r.x, r.y) + local, r,
-                                            cur.col, cur.row, cur.cols, cur.rows
-                                        )
+                                        cardMove.begin(root, cur.col, cur.row, cur.cols, cur.rows)
                                     }
                                 },
-                                onResizeDragMove = { local ->
-                                    val cur = placements.firstOrNull { it.entry.id == resizingId }
+                                onMove = { root ->
+                                    val id = resizingId ?: p.entry.id
+                                    val cur = placements.firstOrNull { it.entry.id == id }
                                     if (cur != null) {
-                                        val o = tileOrigin(cur, gapPx, unitPx)
-                                        if (cardDrag.resolve(o + local, unitPx, layoutColumns, ::fits)) {
+                                        if (cardMove.resolve(root, unitPx, layoutColumns)) {
                                             preview = TilePreview(
-                                                cur.entry.id, cardDrag.col, cardDrag.row,
-                                                cardDrag.cols, cardDrag.rows
+                                                id, cardMove.col, cardMove.row, cur.cols, cur.rows
                                             )
                                         }
                                     }
                                 },
-                                onResizeDragEnd = {
+                                onMoveEnd = {
                                     val id = resizingId
-                                    if (id != null) {
-                                        commitResize(id, cardDrag.col, cardDrag.row, cardDrag.cols, cardDrag.rows)
-                                    }
+                                    if (id != null) commitMove(id, cardMove.col, cardMove.row)
                                 }
                             )
                         }
                     }
+                }
+
+                // 多选划选层：盖在磁贴上方，只在**拖动**时接管（点击不消费，
+                // 仍由卡片自己处理「看详情 / 点复选圈」）。手指划过的磁贴逐个报上去。
+                if (selectionMode) {
+                    val placementsS = rememberUpdatedState(placements)
+                    val onDragS = rememberUpdatedState(onSelectDrag)
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    var dragging = false
+                                    var abandoned = false
+                                    val hit = LinkedHashSet<String>()
+                                    while (true) {
+                                        val e = awaitPointerEvent()
+                                        val ch = e.changes.firstOrNull { it.id == down.id } ?: break
+                                        val dx = ch.position.x - down.position.x
+                                        val dy = ch.position.y - down.position.y
+                                        if (!dragging && !abandoned) {
+                                            if (abs(dx) > viewConfiguration.touchSlop ||
+                                                abs(dy) > viewConfiguration.touchSlop
+                                            ) {
+                                                // 横向为主 = 划选；纵向为主 = 交给列表滚动，直接放手
+                                                if (abs(dx) > abs(dy) * 1.2f) dragging = true
+                                                else abandoned = true
+                                            }
+                                        }
+                                        if (!dragging && abandoned) break
+                                        if (dragging) {
+                                            ch.consume()
+                                            val px = ch.position
+                                            for (pl in placementsS.value) {
+                                                val r = tileRect(pl, gapPx, unitPx, cellPx)
+                                                if (px.x >= r.x && px.x <= r.x + r.w &&
+                                                    px.y >= r.y && px.y <= r.y + r.h
+                                                ) hit.add(pl.entry.id)
+                                            }
+                                            if (hit.isNotEmpty()) onDragS.value(hit.toList())
+                                        }
+                                        if (!ch.pressed) break
+                                    }
+                                }
+                            }
+                    )
                 }
             }
             Spacer(Modifier.height(72.dp))
@@ -364,26 +434,28 @@ private fun layoutTiles(
 
     for (e in ordered) {
         val pv = preview?.takeIf { it.id == e.id }
-        val cols = (pv?.cols ?: e.spanCols).coerceIn(1, 3).coerceAtMost(columns)
-        val rows = (pv?.rows ?: e.spanRows).coerceIn(1, 3)
+        val cols = (pv?.cols ?: e.spanCols).coerceIn(1, columns.coerceAtMost(MAX_TILE_COLS))
+        val rows = (pv?.rows ?: e.spanRows).coerceIn(1, MAX_TILE_ROWS)
         var col = pv?.col ?: e.col
         var row = pv?.row ?: e.row
         val auto = col < 0 || row < 0
         if (auto) {
+            // 新建 / 还没定位的图集：固定在**左边第一列**往下找第一个放得下的空位。
+            // 不再从左上角开始行优先扫描 —— 那样新图集会挤到第一行中间，
+            // 看着像「插到别人前面」。
+            val c = 0
             var r = 0
-            var c = 0
-            while (true) {
-                if (c + cols > columns) { r++; c = 0; continue }
-                var free = true
-                for (rr in r until r + rows) {
-                    for (cc in c until c + cols) {
-                        if (grid.contains(rr to cc)) { free = false; break }
+            while (r <= 400) {
+                var free = c + cols <= columns
+                if (free) {
+                    outer@ for (rr in r until r + rows) {
+                        for (cc in c until c + cols) {
+                            if (grid.contains(rr to cc)) { free = false; break@outer }
+                        }
                     }
-                    if (!free) break
                 }
                 if (free) break
-                c++
-                if (r > 400) break
+                r++
             }
             col = c
             row = r
@@ -421,12 +493,14 @@ private fun layoutTiles(
 }
 
 /**
- * 拖动改尺寸的一把状态。
+ * 按住白点拖动的尺寸状态。
  *
- * 按下时冻结起点、卡片中心、原始坐标与尺寸；之后每帧用「起点 → 当前点」的累计位移换算格数。
+ * 按下时冻结起点、原始坐标与尺寸；之后每帧用「起点 → 当前点」的累计位移换算格数。
  * 用累计位移而不是单帧增量：单帧位移常常远小于一格，逐帧 roundToInt 永远是 0（拖不动）。
- * 方向按第一次明显移动的主轴锁定；拖左边/上边时**对边固定**，左上角跟着手指反向移动。
+ * 拖左边/上边时**对边固定**，左上角跟着手指反向移动。
  */
+private enum class HandleSide { LEFT, RIGHT, TOP, BOTTOM }
+
 private class DragState {
     var col = 0
         private set
@@ -445,6 +519,7 @@ private class DragState {
     private var baseRows = 1
     private var decided = false
     private var horizontal = false
+    private var fromStart = false
     private var started = false
 
     fun begin(
@@ -453,7 +528,8 @@ private class DragState {
         col: Int,
         row: Int,
         cols: Int,
-        rows: Int
+        rows: Int,
+        handle: HandleSide? = null
     ) {
         this.down = down
         centerX = rect.centerX
@@ -466,12 +542,19 @@ private class DragState {
         this.row = row
         this.cols = cols
         this.rows = rows
-        decided = false
-        horizontal = false
+        if (handle == null) {
+            decided = false
+            horizontal = false
+            fromStart = false
+        } else {
+            decided = true
+            horizontal = handle == HandleSide.LEFT || handle == HandleSide.RIGHT
+            fromStart = handle == HandleSide.LEFT || handle == HandleSide.TOP
+        }
         started = true
     }
 
-    /** 返回 true 表示尺寸/位置变了。被挡住或没变化都返回 false。 */
+    /** 返回 true 表示尺寸/位置变了。没变化返回 false。 */
     fun resolve(
         cur: Offset,
         unitPx: Float,
@@ -485,8 +568,9 @@ private class DragState {
             if (abs(dx) < 0.06f && abs(dy) < 0.06f) return false
             decided = true
             horizontal = abs(dx) >= abs(dy)
+            fromStart = if (horizontal) down.x < centerX else down.y < centerY
         }
-        val maxSpan = minOf(3, columns)
+        val maxSpan = columns.coerceAtMost(MAX_TILE_COLS)
         var nc = cols
         var nr = rows
         var ncol = col
@@ -494,7 +578,7 @@ private class DragState {
 
         if (horizontal) {
             val n = dx.roundToInt()
-            if (down.x < centerX) {
+            if (fromStart) {
                 // 拖左边：右边缘不动，左边跟着走
                 val right = baseCol + baseCols
                 nc = (baseCols - n).coerceIn(1, maxSpan)
@@ -511,17 +595,17 @@ private class DragState {
             }
         } else {
             val n = dy.roundToInt()
-            if (down.y < centerY) {
+            if (fromStart) {
                 // 拖上边：下边缘不动，上边跟着走
                 val bottom = baseRow + baseRows
-                nr = (baseRows - n).coerceIn(1, 3)
+                nr = (baseRows - n).coerceIn(1, MAX_TILE_ROWS)
                 nrow = bottom - nr
                 if (nrow < 0) {
                     nrow = 0
-                    nr = bottom.coerceIn(1, 3)
+                    nr = bottom.coerceIn(1, MAX_TILE_ROWS)
                 }
             } else {
-                nr = (baseRows + n).coerceIn(1, 3)
+                nr = (baseRows + n).coerceIn(1, MAX_TILE_ROWS)
                 nrow = baseRow
             }
         }
@@ -536,68 +620,121 @@ private class DragState {
     }
 }
 
+/**
+ * 移动图集的状态：按下时冻结起点与原始格子坐标，之后按累计位移整体挪格子。
+ * 尺寸保持不变；列夹在网格内，行只要求 ≥ 0（允许往下留空）。
+ */
+private class MoveState {
+    var col = 0
+        private set
+    var row = 0
+        private set
+    private var down = Offset.Zero
+    private var baseCol = 0
+    private var baseRow = 0
+    private var cols = 1
+    private var started = false
+
+    fun begin(down: Offset, col: Int, row: Int, cols: Int, rows: Int) {
+        this.down = down
+        baseCol = col
+        baseRow = row
+        this.col = col
+        this.row = row
+        this.cols = cols
+        started = true
+    }
+
+    fun resolve(cur: Offset, unitPx: Float, columns: Int): Boolean {
+        if (!started) return false
+        val dc = ((cur.x - down.x) / unitPx).roundToInt()
+        val dr = ((cur.y - down.y) / unitPx).roundToInt()
+        val nc = (baseCol + dc).coerceIn(0, (columns - cols).coerceAtLeast(0))
+        val nr = (baseRow + dr).coerceAtLeast(0)
+        if (nc == col && nr == row) return false
+        col = nc
+        row = nr
+        return true
+    }
+}
+
 @Composable
 private fun CollectionTileCard(
     entry: CollectionEntry,
     cols: Int,
     rows: Int,
     resizing: Boolean,
+    selectionMode: Boolean,
+    selected: Boolean,
+    onToggleSelect: () -> Unit,
     onOpen: () -> Unit,
     onEnterResize: () -> Unit,
     onMenu: () -> Unit,
-    onExitResize: () -> Unit,
-    onResizeDragStart: (Offset) -> Unit,
-    onResizeDragMove: (Offset) -> Unit,
-    onResizeDragEnd: () -> Unit
+    onMoveStart: (Offset) -> Unit,
+    onMove: (Offset) -> Unit,
+    onMoveEnd: () -> Unit
 ) {
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val handleColor = if (dark) Color.White else Color.Black
     val dotCore = MaterialTheme.colorScheme.surface
+    // 右上角复选圈的热区（含一点余量）：点击这块不打开详情
+    val checkHitPx = with(LocalDensity.current) { 26.dp.toPx() }
 
     // pointerInput 的 key 里不能带 resizing：一进调整态手势块就会被重建，
     // 正在按着的那根手指随之丢掉（表现为"长按出框后再拖没反应"）。
     val resizingS = rememberUpdatedState(resizing)
+    val selectModeS = rememberUpdatedState(selectionMode)
     val openS = rememberUpdatedState(onOpen)
     val enterS = rememberUpdatedState(onEnterResize)
     val menuS = rememberUpdatedState(onMenu)
-    val exitS = rememberUpdatedState(onExitResize)
-    val dragStartS = rememberUpdatedState(onResizeDragStart)
-    val dragMoveS = rememberUpdatedState(onResizeDragMove)
-    val dragEndS = rememberUpdatedState(onResizeDragEnd)
+    // 卡片在窗口中的位置：手指局部坐标 + 它 = 屏幕坐标，
+    // 卡片自身在动画移动时也不会算错位移。
+    val cardRoot = remember { mutableStateOf(Offset.Zero) }
+    val moveStartS = rememberUpdatedState(onMoveStart)
+    val moveS = rememberUpdatedState(onMove)
+    val moveEndS = rememberUpdatedState(onMoveEnd)
 
-    Box(Modifier.fillMaxSize()) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { cardRoot.value = it.positionInRoot() }
+    ) {
         Box(
             Modifier
                 .matchParentSize()
                 .clip(RoundedCornerShape(12.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant)
+                .then(
+                    // 多选选中：加一圈主题色描边（画在裁剪范围内，不会溢出圆角）
+                    if (selected) Modifier.border(
+                        2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)
+                    ) else Modifier
+                )
                 .pointerInput(entry.id) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val slop = viewConfiguration.touchSlop * 1.5f
                         var moved = false
 
-                        // 已经出框：这一次按下只是点了一下卡片（整屏手势层通常先接走）
-                        if (resizingS.value) {
-                            val hold = withTimeoutOrNull(500L) {
-                                while (true) {
-                                    val e = awaitPointerEvent()
-                                    val ch = e.changes.firstOrNull { it.id == down.id }
-                                        ?: return@withTimeoutOrNull
-                                    if ((ch.position - down.position).getDistance() > slop) {
-                                        moved = true; return@withTimeoutOrNull
-                                    }
-                                    if (!ch.pressed) return@withTimeoutOrNull
-                                }
+                        // 已经出框：移动 / 白点改尺寸 / 点外部收起都交给整屏手势层
+                        if (resizingS.value) return@awaitEachGesture
+
+                        // 多选模式：短按抬手 = 打开图集详情；不响应长按（长按留给划选）。
+                        // 右上角复选圈那块不打开详情 —— 那里由上面的 clickable 切换选中。
+                        if (selectModeS.value) {
+                            var moved2 = false
+                            while (true) {
+                                val e = awaitPointerEvent()
+                                val ch = e.changes.firstOrNull { it.id == down.id } ?: break
+                                if ((ch.position - down.position).getDistance() > slop) moved2 = true
+                                if (!ch.pressed) break
                             }
-                            if (!moved) {
-                                if (hold == null) {
-                                    menuS.value()
-                                    consumeUntilUp(down.id)
-                                } else {
-                                    exitS.value()
-                                }
-                            }
+                            // 右上角复选圈那块不打开详情（那里由覆盖在上面的 clickable 切换选中）。
+                            // 小磁贴上热区跟着缩小，否则整张卡都点不出详情。
+                            val checkHit = minOf(checkHitPx, size.width * 0.55f)
+                            val inCheck = down.position.x >= size.width - checkHit &&
+                                down.position.y <= checkHit
+                            if (!moved2 && !inCheck) openS.value()
                             return@awaitEachGesture
                         }
 
@@ -621,7 +758,7 @@ private fun CollectionTileCard(
 
                         enterS.value()
 
-                        // 出框后不松手：继续按着 → 满 1300ms 弹菜单；一拖动 → 直接调尺寸
+                        // 出框后不松手：继续按着 → 满 1300ms 弹菜单；一拖动 → 移动图集
                         val held800 = withTimeoutOrNull(800L) {
                             while (true) {
                                 val e = awaitPointerEvent()
@@ -634,16 +771,16 @@ private fun CollectionTileCard(
                             }
                         }
                         if (moved) {
-                            dragStartS.value(down.position)
+                            moveStartS.value(cardRoot.value + down.position)
                             while (true) {
                                 val e = awaitPointerEvent()
                                 val ch = e.changes.firstOrNull { it.id == down.id } ?: break
                                 ch.consume()
                                 val pressed = ch.pressed
-                                dragMoveS.value(ch.position)
+                                moveS.value(cardRoot.value + ch.position)
                                 if (!pressed) break
                             }
-                            dragEndS.value()
+                            moveEndS.value()
                             return@awaitEachGesture
                         }
                         if (held800 == null) {
@@ -653,27 +790,78 @@ private fun CollectionTileCard(
                     }
                 }
         ) {
-            TileImages(covers = entry.covers, cols = cols, rows = rows, total = entry.count)
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(26.dp)
-                    .background(Color.Black.copy(alpha = 0.55f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    entry.name,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center
-                )
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                // 名字固定在底部占一条；图片区在上面。尺寸随磁贴大小缩放，
+                // 6 列的小磁贴上也不会让名字条吃掉整块。
+                val nameH = (maxHeight * 0.24f).coerceIn(13.dp, 22.dp)
+                val pad = (minOf(maxWidth, maxHeight) * 0.07f).coerceIn(2.dp, 7.dp)
+                val gap = (pad * 0.55f).coerceIn(1.dp, 4.dp)
+                // 字号跟着名字条高度走：6 列的小磁贴上也塞得下，不会被裁掉
+                val nameSize = with(LocalDensity.current) { (nameH * 0.6f).toSp() }
+                Column(Modifier.fillMaxSize()) {
+                    TileImages(
+                        covers = entry.covers,
+                        cols = cols,
+                        rows = rows,
+                        total = entry.count,
+                        pad = pad,
+                        gap = gap,
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(nameH)
+                            .padding(horizontal = pad),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            entry.name,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = nameSize,
+                                lineHeight = nameSize
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+
+                // 多选：右上角复选圈。点它切换选中；点磁贴本体仍是打开详情。
+                // 尺寸跟着磁贴走 —— 6 列的小磁贴只有二十几 dp，固定 20dp 会盖掉大半张图。
+                if (selectionMode) {
+                    val checkD = (minOf(maxWidth, maxHeight) * 0.30f).coerceIn(13.dp, 21.dp)
+                    val checkIcon = checkD * 0.62f
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(2.dp)
+                            .size(checkD)
+                            .clip(CircleShape)
+                            .background(
+                                if (selected) MaterialTheme.colorScheme.primary
+                                else Color.Black.copy(alpha = 0.42f)
+                            )
+                            .border(1.dp, Color.White.copy(alpha = 0.85f), CircleShape)
+                            .clickable { onToggleSelect() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (selected) {
+                            Icon(
+                                Icons.Filled.Check,
+                                contentDescription = "已选中",
+                                tint = Color.White,
+                                modifier = Modifier.size(checkIcon)
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        if (resizing) {
+        if (resizing && !selectionMode) {
             Canvas(Modifier.matchParentSize()) {
                 drawRoundRect(
                     color = handleColor,
@@ -696,6 +884,7 @@ private fun CollectionTileCard(
                 }
             }
         }
+
     }
 }
 
@@ -743,6 +932,32 @@ private fun ResizeOverlay(
     val menuS = rememberUpdatedState(onMenu)
     val exitS = rememberUpdatedState(onExit)
     val drag = remember { DragState() }
+    val move = remember { MoveState() }
+
+    val density = LocalDensity.current
+    // 白点的触控热区：比画出来的点大得多，手指才按得住
+    val handleR = with(density) { 24.dp.toPx() }
+
+    /** 按下点是否落在四个白点之一上；是则返回对应边。 */
+    fun hitHandle(p: Offset): HandleSide? {
+        val r = rectS.value
+        val dots = listOf(
+            HandleSide.LEFT to Offset(r.x, r.centerY),
+            HandleSide.RIGHT to Offset(r.x + r.w, r.centerY),
+            HandleSide.TOP to Offset(r.centerX, r.y),
+            HandleSide.BOTTOM to Offset(r.centerX, r.y + r.h)
+        )
+        var best: HandleSide? = null
+        var bestD = handleR
+        for ((side, c) in dots) {
+            val d = (c - p).getDistance()
+            if (d <= bestD) {
+                bestD = d
+                best = side
+            }
+        }
+        return best
+    }
 
     Box(
         Modifier
@@ -752,6 +967,28 @@ private fun ResizeOverlay(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val start = down.position
                     val r = rectS.value
+                    // 一次按下就把模式定死：按在白点上 = 改尺寸，按在框内 = 移动，按在框外 = 收起
+                    val handle = hitHandle(start)
+
+                    if (handle != null) {
+                        drag.begin(
+                            start, r,
+                            colS.value, rowS.value, colsS.value, rowsS.value,
+                            handle
+                        )
+                        while (true) {
+                            val e = awaitPointerEvent()
+                            val ch = e.changes.firstOrNull { it.id == down.id } ?: break
+                            ch.consume()
+                            val pressed = ch.pressed
+                            if (drag.resolve(ch.position, unitS.value, columnsS.value, fitsS.value)) {
+                                previewS.value(drag.col, drag.row, drag.cols, drag.rows)
+                            }
+                            if (!pressed) break
+                        }
+                        commitS.value(drag.col, drag.row, drag.cols, drag.rows)
+                        return@awaitEachGesture
+                    }
 
                     if (!r.contains(start)) {
                         var tapped = false
@@ -773,6 +1010,7 @@ private fun ResizeOverlay(
                         return@awaitEachGesture
                     }
 
+                    // 框内：按住 500ms 弹菜单；拖动 = 移动（尺寸不变）；点一下保持白框
                     var moved = false
                     var released = false
                     val timedOut = withTimeoutOrNull(500L) {
@@ -795,67 +1033,90 @@ private fun ResizeOverlay(
                         consumeUntilUp(down.id)
                         return@awaitEachGesture
                     }
-                    if (released || !moved) {
-                        exitS.value()
-                        return@awaitEachGesture
-                    }
+                    if (released || !moved) return@awaitEachGesture
 
-                    drag.begin(start, r, colS.value, rowS.value, colsS.value, rowsS.value)
+                    move.begin(start, colS.value, rowS.value, colsS.value, rowsS.value)
                     while (true) {
                         val e = awaitPointerEvent()
                         val ch = e.changes.firstOrNull { it.id == down.id } ?: break
                         ch.consume()
                         val pressed = ch.pressed
-                        if (drag.resolve(ch.position, unitS.value, columnsS.value, fitsS.value)) {
-                            previewS.value(drag.col, drag.row, drag.cols, drag.rows)
+                        if (move.resolve(ch.position, unitS.value, columnsS.value)) {
+                            previewS.value(move.col, move.row, colsS.value, rowsS.value)
                         }
                         if (!pressed) break
                     }
-                    commitS.value(drag.col, drag.row, drag.cols, drag.rows)
+                    commitS.value(move.col, move.row, colsS.value, rowsS.value)
                 }
             }
     )
 }
 
+/**
+ * 拼贴封面：每张图独立成块，四周留白、彼此留缝；
+ * 只有整块拼贴的四个外角是圆的，中间的图不带圆角
+ * （例如 3×3 的右下角那张，只有右下角有圆角）。
+ */
 @Composable
-private fun TileImages(covers: List<Photo>, cols: Int, rows: Int, total: Int) {
+private fun TileImages(
+    covers: List<Photo>,
+    cols: Int,
+    rows: Int,
+    total: Int,
+    pad: Dp,
+    gap: Dp,
+    modifier: Modifier = Modifier
+) {
     if (covers.isEmpty()) {
-        Box(Modifier.fillMaxSize(), Alignment.Center) {
+        Box(modifier, Alignment.Center) {
             Text("$total 张", style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return
     }
-    // 拼贴：把成员图按行列切成网格；不足的位置用底色填充
-    Column(Modifier.fillMaxSize()) {
+    val radius = 8.dp
+    Column(
+        modifier.padding(pad),
+        verticalArrangement = Arrangement.spacedBy(gap)
+    ) {
         for (r in 0 until rows) {
-            RowOfImages(covers, r * cols, cols, Modifier.weight(1f))
-        }
-    }
-}
-
-@Composable
-private fun RowOfImages(covers: List<Photo>, start: Int, count: Int, modifier: Modifier) {
-    androidx.compose.foundation.layout.Row(modifier.fillMaxWidth()) {
-        for (i in 0 until count) {
-            val idx = start + i
-            Box(Modifier.weight(1f).fillMaxSize()) {
-                if (idx < covers.size) {
-                    Image(
-                        painter = rememberAsyncImagePainter(covers[idx].uri),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+            androidx.compose.foundation.layout.Row(
+                Modifier.weight(1f).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(gap)
+            ) {
+                for (c in 0 until cols) {
+                    val idx = r * cols + c
+                    if (idx >= covers.size) {
+                        // 空位留白：不画占位块，避免小磁贴里一堆色块
+                        Box(Modifier.weight(1f).fillMaxHeight())
+                        continue
+                    }
+                    val shape = RoundedCornerShape(
+                        topStart = if (r == 0 && c == 0) radius else 0.dp,
+                        topEnd = if (r == 0 && c == cols - 1) radius else 0.dp,
+                        bottomStart = if (r == rows - 1 && c == 0) radius else 0.dp,
+                        bottomEnd = if (r == rows - 1 && c == cols - 1) radius else 0.dp
                     )
-                } else {
-                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface))
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(shape)
+                    ) {
+                        Image(
+                            painter = rememberAsyncImagePainter(covers[idx].uri),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-/** 双指捏合改列数：张开（ratio>1）减少列数，捏合增加列数，1~6；松手吸附。 */
+/** 双指捏合改列数：张开（ratio>1）减少列数，捏合增加列数，1~6 列；松手吸附。 */
 private fun Modifier.pointerPinchColumnsTiles(
     enabled: Boolean,
     scope: CoroutineScope,
@@ -876,12 +1137,12 @@ private fun Modifier.pointerPinchColumnsTiles(
                 if (zoomStarted) {
                     pinching.value = false
                     val from = displayColumns.floatValue
-                    val target = ceil(from).toInt().coerceIn(1, 6)
+                    val target = ceil(from).toInt().coerceIn(1, MAX_TILE_COLS)
                     scope.launch {
                         animate(
                             initialValue = from,
                             targetValue = target.toFloat(),
-                            animationSpec = tween(200, easing = FastOutSlowInEasing)
+                            animationSpec = tween(220, easing = FastOutSlowInEasing)
                         ) { v, _ -> displayColumns.floatValue = v }
                         onSnap(target)
                     }
@@ -895,7 +1156,8 @@ private fun Modifier.pointerPinchColumnsTiles(
                 startDist = (pressed[0].position - pressed[1].position).getDistance().coerceAtLeast(1f)
             }
             val dist = (pressed[0].position - pressed[1].position).getDistance().coerceAtLeast(1f)
-            displayColumns.floatValue = (startColumns / (dist / startDist)).coerceIn(1f, 6f)
+            displayColumns.floatValue =
+                (startColumns / (dist / startDist)).coerceIn(1f, MAX_TILE_COLS.toFloat())
             event.changes.forEach { it.consume() }
         }
     }

@@ -23,9 +23,9 @@ data class MediaCollection(
     val hidden: Boolean = false,
     /** 创建时间（毫秒），列表按它倒序：新建的总在最上面 */
     val createdAt: Long = 0L,
-    /** 磁贴形式下占的列数（1~3，默认 1） */
+    /** 磁贴形式下占的列数（最宽到网格当前列数，最多 6） */
     val spanCols: Int = 1,
-    /** 磁贴形式下占的行数（1~3，默认 1） */
+    /** 磁贴形式下占的行数（高度不设实际限制） */
     val spanRows: Int = 1,
     /** 磁贴所在网格的列（-1 = 还没定位，交给网格自动找空位） */
     val col: Int = -1,
@@ -50,6 +50,12 @@ data class CollectionEntry(
     val col: Int = -1,
     val row: Int = -1
 )
+
+/** 磁贴网格最多 6 列；单个图集最宽可占满当前列数。 */
+const val MAX_TILE_COLS = 6
+
+/** 图集高度上限：只是防脏数据的保险，正常拖动远到不了。 */
+const val MAX_TILE_ROWS = 20
 
 /**
  * 图集的持久化：一张 SharedPreferences 里的 JSON 字符串。
@@ -82,8 +88,8 @@ class CollectionStore(context: Context) {
                     uris = uris,
                     hidden = o.optBoolean("hidden", false),
                     createdAt = o.optLong("createdAt", 0L),
-                    spanCols = o.optInt("spanCols", 1).coerceIn(1, 3),
-                    spanRows = o.optInt("spanRows", 1).coerceIn(1, 3),
+                    spanCols = o.optInt("spanCols", 1).coerceIn(1, MAX_TILE_COLS),
+                    spanRows = o.optInt("spanRows", 1).coerceIn(1, MAX_TILE_ROWS),
                     col = o.optInt("col", -1),
                     row = o.optInt("row", -1)
                 )

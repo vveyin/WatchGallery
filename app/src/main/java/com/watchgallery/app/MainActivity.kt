@@ -354,6 +354,13 @@ private fun AppNavigation(
     val enterWidthPx = with(density) { LocalConfiguration.current.screenWidthDp.dp.toPx() }.coerceAtLeast(1f)
     // 三处抽屉统一用 DrawerState（0 = 收起，1 = 铺满），做法照抄 f-x
     val settingsDrawer = rememberDrawerState(false)
+    // 设置抽屉「视觉上还盖着屏幕」（含正在滑入 / 滑出）。
+    // 不能直接用 settingsOpen：点返回 / 点收起时它立刻变 false，而抽屉还要滑 200~300ms
+    // 才离开屏幕。拿它当「照片列数动画」的门，动画会整段演在抽屉背后，
+    // 等抽屉走开时列数早已是最终值 —— 看起来就是瞬间跳变。
+    val settingsCovered by remember {
+        derivedStateOf { settingsDrawer.progress.floatValue > 0.02f }
+    }
     var settingsOpen by remember { mutableStateOf(false) }
     var settingsAtRoot by remember { mutableStateOf(true) }  // 设置是否在一级菜单
     var settingsBackTick by remember { mutableIntStateOf(0) } // 通知设置页「系统返回：退回一级菜单」
@@ -576,6 +583,8 @@ private fun AppNavigation(
                 is Screen.Gallery -> GalleryScreen(
                     viewModel = viewModel,
                     isRound = isRound,
+                    // 传「抽屉还盖着屏幕」而不是「设置开着」：抽屉滑出后才演列数动画
+                    settingsOpen = settingsCovered,
                     crownEvents = layerCrown,
                     animateGifs = animateGifs,
                     blurEnabled = blurBackdrop,
