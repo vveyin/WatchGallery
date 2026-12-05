@@ -659,19 +659,40 @@ fun GalleryScreen(
                                     Modifier.fillMaxWidth().height(36.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        "图集 · ${collectionEntries.size}",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Box(
-                                        modifier = Modifier.align(Alignment.CenterEnd)
-                                            .size(26.dp).clip(CircleShape)
-                                            .clickable { showCreateCollection = true },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(Icons.Filled.Add, "新建图集",
-                                            modifier = Modifier.size(20.dp), tint = AppColors.Primary)
+                                    val addButton: @Composable () -> Unit = {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(26.dp).clip(CircleShape)
+                                                .clickable { showCreateCollection = true },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Filled.Add, "新建图集",
+                                                modifier = Modifier.size(20.dp), tint = AppColors.Primary)
+                                        }
+                                    }
+                                    // 圆屏：标题与创建按钮作为一个整体一起居中（与列表模式一致），
+                                    // 否则按钮落在 CenterEnd、贴着弧边被切掉，还和标题分家。
+                                    // 方屏：标题居中，按钮照旧靠右。
+                                    if (isRound) {
+                                        Row(
+                                            modifier = Modifier.align(Alignment.Center),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                "图集 · ${collectionEntries.size}",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            addButton()
+                                        }
+                                    } else {
+                                        Text(
+                                            "图集 · ${collectionEntries.size}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.align(Alignment.Center)
+                                        )
+                                        Box(Modifier.align(Alignment.CenterEnd)) { addButton() }
                                     }
                                 }
                             }
