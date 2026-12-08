@@ -28,6 +28,22 @@ object ApkDownloader {
     private fun tmpFile(context: Context): File = File(context.filesDir, "$APK_FILE_NAME.tmp")
 
     /**
+     * 清除应用内已下载的安装包（正式包 + 断点续传留下的半截临时文件）。
+     *
+     * @return 被删掉的总字节数（没有可删的返回 0）
+     */
+    fun clearUpdateApk(context: Context): Long {
+        var freed = 0L
+        listOf(updateApkFile(context), tmpFile(context)).forEach { f ->
+            if (f.exists()) {
+                freed += f.length()
+                f.delete()
+            }
+        }
+        return freed
+    }
+
+    /**
      * 依次尝试 urls，任意一个成功即返回。
      * onProgress(downloaded, total)：total 为 -1 表示服务器未告知总大小。
      */

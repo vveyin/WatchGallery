@@ -11,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -136,8 +137,11 @@ fun CollectionTileGrid(
     val cardMove = remember { MoveState() }
 
     val scrollState = rememberScrollState()
+    // 表冠滚动方向：和别的页面保持一致。
+    // CrownScroll 传进来的 step 已经内化过负号（f-x 的 scrollBy(-amount) 语义），
+    // 直接 scrollBy(step) 即可；这里以前又减了一次，方向就反了 —— 只有图集磁贴是反的。
     CrownScroll(crownEvents) { step ->
-        scope.launch { scrollState.scrollTo((scrollState.value.toFloat() - step).coerceAtLeast(0f).toInt()) }
+        scrollState.scrollBy(step)
     }
 
     BoxWithConstraints(

@@ -68,6 +68,7 @@ import com.watchgallery.app.data.CrownMode
 import com.watchgallery.app.data.CrownPrefs
 import com.watchgallery.app.data.ScreenShape
 import com.watchgallery.app.theme.ThemeMode
+import com.watchgallery.app.util.ApkDownloader
 import com.watchgallery.app.util.CrashLogger
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -337,6 +338,8 @@ private fun SettingsMain(
     val homePage by viewModel.homePage.collectAsState()
     val report by viewModel.scanReport.collectAsState()
     val context = LocalContext.current
+    // 清除安装包后要让「已下载 XX MB」这条副标题跟着变
+    var apkRefresh by remember { mutableIntStateOf(0) }
 
     // ── 删除方式（系统删除 / 应用内删除）──
     val inAppDelete by viewModel.inAppDelete.collectAsState()
@@ -664,6 +667,30 @@ private fun SettingsMain(
                 subtitle = "崩溃与运行日志，可复制、可清除",
                 onClick = onOpenLog,
                 itemKey = "row_log"
+            )
+        }
+        // 清除应用内已下载的安装包：更新包默认一直躺在应用私有目录，
+        // 不清的话会一直占着空间；清了之后想升级再重新下载一次。
+        item(key = "row_clear_apk") {
+            val apk = remember { ApkDownloader.updateApkFile(context) }
+            val apkSize = remember(apkRefresh) { if (apk.exists()) apk.length() else 0L }
+            SettingButton(
+                icon = Icons.Filled.Delete,
+                title = "清除安装包",
+                subtitle = if (apkSize > 0) {
+                    "已下载 ${fmtApkSize(apkSize)}，点击清除"
+                } else {
+                    "没有已下载的安装包"
+                },
+                onClick = {
+                    val freed = ApkDownloader.clearUpdateApk(context)
+                    apkRefresh++
+                    viewModel.showToast(
+                        if (freed > 0) "已清除安装包，释放 ${fmtApkSize(freed)}"
+                        else "没有已下载的安装包"
+                    )
+                },
+                itemKey = "row_clear_apk"
             )
         }
 
@@ -1941,6 +1968,11 @@ private fun Modifier.settingItem(key: String, scale: Boolean = true): Modifier {
 private fun formatSpeed(speed: Float): String =
     if (speed < 1f) String.format(java.util.Locale.US, "%.2f", speed)
     else String.format(java.util.Locale.US, "%.1f", speed)
+
+/** 安装包大小：小于 1MB 用 KB，其余用 MB */
+private fun fmtApkSize(bytes: Long): String =
+    if (bytes < 1024L * 1024L) "${(bytes / 1024L).coerceAtLeast(1)} KB"
+    else String.format(java.util.Locale.US, "%.1f MB", bytes / 1024.0 / 1024.0)
 
 /**
  * 「应用内删除」需要的权限：

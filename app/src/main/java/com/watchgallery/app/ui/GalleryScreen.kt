@@ -655,11 +655,12 @@ fun GalleryScreen(
                                 viewModel.commitTileResize(entry.id, c, r, nc, nr, layout)
                             },
                             header = {
-                                Box(
-                                    Modifier.fillMaxWidth().height(36.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    val addButton: @Composable () -> Unit = {
+                                ListTitleBar(
+                                    text = "图集 · ${collectionEntries.size}",
+                                    isRound = isRound,
+                                    // 顶部留白与其余列表一致，切换几屏时标题不会上下跳
+                                    modifier = Modifier.padding(top = ListTitleGap),
+                                    trailing = {
                                         Box(
                                             modifier = Modifier
                                                 .size(26.dp).clip(CircleShape)
@@ -670,31 +671,7 @@ fun GalleryScreen(
                                                 modifier = Modifier.size(20.dp), tint = AppColors.Primary)
                                         }
                                     }
-                                    // 圆屏：标题与创建按钮作为一个整体一起居中（与列表模式一致），
-                                    // 否则按钮落在 CenterEnd、贴着弧边被切掉，还和标题分家。
-                                    // 方屏：标题居中，按钮照旧靠右。
-                                    if (isRound) {
-                                        Row(
-                                            modifier = Modifier.align(Alignment.Center),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                "图集 · ${collectionEntries.size}",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            addButton()
-                                        }
-                                    } else {
-                                        Text(
-                                            "图集 · ${collectionEntries.size}",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.align(Alignment.Center)
-                                        )
-                                        Box(Modifier.align(Alignment.CenterEnd)) { addButton() }
-                                    }
-                                }
+                                )
                             }
                         )
                     } else {
@@ -1730,6 +1707,10 @@ internal fun ScalingPhotoList(
         // 公式算，boxHeight 一大顶部就空出近半屏。改成从顶部开始，只留一点点边距。
         val edgePad = if (centerScale) (boxHeight / 2 - 72.dp).coerceAtLeast(24.dp)
                       else 12.dp
+        // 方屏：顶部留白改成 ListTitleGap，让网格里的标题与图集列表、文件夹列表
+        // 的标题落在同一条基线上（翻页时标题不再上下跳）。
+        // 圆屏保持 edgePad —— 那是为了把照片推进圆形可视区的必要留白，不能动。
+        val topPad = if (centerScale) edgePad else ListTitleGap
         // 关掉 Compose 的过度滚动回弹（stretch/glow）：表冠滚到列表边界时它会把内容
         // 拉出再弹回，表现就是「滚动完向相反方向滚一小段」。f-x 的 Material2 LazyColumn
         // 没有这套效果，这里显式关闭以对齐它的硬停止手感。
@@ -1757,25 +1738,22 @@ internal fun ScalingPhotoList(
             // 打断正在进行的指针手势（v0.26 卡死崩溃的另一个诱因）。
             // 多选模式下覆盖层会消费掉全部事件，网格本来就滚不动，交给覆盖层手动滚动。
             userScrollEnabled = true,
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = edgePad),
+            contentPadding = PaddingValues(
+                start = 10.dp, top = topPad, end = 10.dp, bottom = edgePad
+            ),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             // 横向间隔取原来的一半（8dp → 4dp）：列宽随之变宽、照片变大，
             // 而左右 contentPadding 不变，所以整排的外沿位置保持原样。
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             if (title != null) {
-                // 顶部标题：照文件夹列表的样式（居中、titleSmall、onSurfaceVariant），跨整行
+                // 顶部标题：与图集列表、文件夹列表同一套规格（ListTitleBar），
+                // 跨整行，高度 / 字号 / 留白全部一致
                 item(span = { GridItemSpan(maxLineSpan) }, key = "list_title") {
-                    Box(
-                        Modifier.fillMaxWidth().height(36.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            title,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    ListTitleBar(
+                        text = title,
+                        modifier = Modifier.scalingItem("list_title", scale = false)
+                    )
                 }
             }
             items(
@@ -2497,10 +2475,11 @@ private fun CollectionList(
     // 空列表也保留这一行 —— 用户要求「标题旁边要有创建按钮」，
     // 第一次进来（一个图集都还没有）正是最需要这个按钮的时候。
     val header: @Composable () -> Unit = {
-        Box(
-            Modifier.fillMaxWidth().height(36.dp).scalingItem("collection_header", scale = false)
-        ) {
-            val addButton: @Composable () -> Unit = {
+        ListTitleBar(
+            text = "图集 · ${collections.size}",
+            isRound = isRound,
+            modifier = Modifier.scalingItem("collection_header", scale = false),
+            trailing = {
                 Box(
                     modifier = Modifier
                         .size(26.dp)
@@ -2515,33 +2494,13 @@ private fun CollectionList(
                     )
                 }
             }
-            if (isRound) {
-                Row(
-                    modifier = Modifier.align(Alignment.Center),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "图集 · ${collections.size}",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    addButton()
-                }
-            } else {
-                Text(
-                    "图集 · ${collections.size}",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.Center)
-                )
-                Box(modifier = Modifier.align(Alignment.CenterEnd)) { addButton() }
-            }
-        }
+        )
     }
 
     if (collections.isEmpty()) {
         Column(Modifier.fillMaxSize()) {
-            header()
+            // 空列表时标题上方也要有 ListTitleGap 的留白，与有内容时一致
+            Box(Modifier.fillMaxWidth().padding(top = ListTitleGap)) { header() }
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 FolderHint("还没有图集\n图集只是给照片分个类，不会移动或复制照片\n（隐藏的图集可在设置里恢复）")
             }
@@ -2659,12 +2618,13 @@ private fun FolderList(
     }
     ScalingScrollColumn(crownEvents = crownEvents, listState = listState) {
         item(key = "folder_header") {
-            Box(
-                Modifier.fillMaxWidth().height(36.dp).scalingItem("folder_header", scale = false)
-            ) {
-                // 标题右侧「+」：比正文略大，点击创建文件夹
-                val addButton: @Composable () -> Unit = {
-                    // 纯加号按钮，颜色用应用主题紫
+            // 与图集列表同一套标题规格（ListTitleBar）：高度、字号、留白一致
+            ListTitleBar(
+                text = "文件夹 · ${folders.size}",
+                isRound = isRound,
+                modifier = Modifier.scalingItem("folder_header", scale = false),
+                trailing = {
+                    // 标题右侧「+」：比正文略大，点击创建文件夹
                     Box(
                         modifier = Modifier
                             .size(26.dp)
@@ -2679,30 +2639,7 @@ private fun FolderList(
                         )
                     }
                 }
-                if (isRound) {
-                    // 圆屏：标题与「+」一起居中，避免贴到右弧边被表框切掉
-                    Row(
-                        modifier = Modifier.align(Alignment.Center),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "文件夹 · ${folders.size}",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        addButton()
-                    }
-                } else {
-                    // 方屏：标题居中、「+」仍在右上角
-                    Text(
-                        "文件夹 · ${folders.size}",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.align(Alignment.Center)
-                    )
-                    Box(modifier = Modifier.align(Alignment.CenterEnd)) { addButton() }
-                }
-            }
+            )
         }
         folders.forEach { folder ->
             item(key = "folder_${folder.path}") {

@@ -1,5 +1,11 @@
 package com.watchgallery.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -8,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -121,13 +128,53 @@ fun TrashScreen(
     // 背景透明：模糊背景下层由抽屉的毛玻璃背板提供（关掉模糊时 ScreenLayer 垫纯黑）。
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-            // ── 顶部标题 ──
+            // ── 顶部标题 + 全选胶囊（进入多选后才出现，带显隐动画）──
             Box(
                 Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 2.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text("最近删除", style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onBackground)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("最近删除", style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onBackground)
+                    // 多选模式下，标题右边浮出一颗「全选 / 取消全选」胶囊。
+                    // 显隐用 AnimatedVisibility：横向展开 + 淡入淡出，
+                    // 胶囊出现时标题不会被顶走（它整体居中，展开过程平滑）。
+                    AnimatedVisibility(
+                        visible = selectionMode,
+                        enter = fadeIn(tween(150)) + expandHorizontally(tween(200)),
+                        exit = fadeOut(tween(110)) + shrinkHorizontally(tween(160))
+                    ) {
+                        Spacer(Modifier.width(8.dp))
+                        // 「全选」作用于**当前这一屏**：合并展示时是全部回收站条目，
+                        // 分屏时是当前屏（图片屏 / 视频屏）里的条目。
+                        val pageItems = if (mixedMedia) photos
+                        else if (pagerState.currentPage == 0) imageTrash
+                        else videoTrash
+                        val allSelected = pageItems.isNotEmpty() &&
+                            pageItems.all { it.uri.toString() in selected }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    if (allSelected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                                )
+                                .clickable {
+                                    val uris = pageItems.map { it.uri.toString() }.toSet()
+                                    selected = if (allSelected) selected - uris else selected + uris
+                                }
+                                .padding(horizontal = 10.dp, vertical = 3.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                if (allSelected) "取消全选" else "全选",
+                                fontSize = 11.sp,
+                                color = if (allSelected) MaterialTheme.colorScheme.onPrimary
+                                else MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
             }
 
             // ── 保留时长选择（1天 / 7天 / 30天 / 永久）──

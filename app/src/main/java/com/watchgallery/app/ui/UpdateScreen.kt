@@ -50,11 +50,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.watchgallery.app.BuildConfig
 import com.watchgallery.app.util.ApkDownloader
+import com.watchgallery.app.util.ApkExporter
 import com.watchgallery.app.util.ApkInstaller
 import com.watchgallery.app.util.ReleaseInfo
 import com.watchgallery.app.util.UpdateChecker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private sealed class UpdateState {
     data object Idle : UpdateState()
@@ -106,6 +110,8 @@ fun UpdateContent(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var state by remember { mutableStateOf<UpdateState>(UpdateState.Idle) }
+    // 导出安装包后的胶囊提示（自带完整换行显示，不会被截断）
+    var toast by remember { mutableStateOf<String?>(null) }
 
     // 启动检测已经把新版本信息放进 ViewModel：直接展示「发现新版本」，不重复请求
     val pendingUpdate by viewModel.pendingUpdate.collectAsState()
@@ -161,8 +167,33 @@ fun UpdateContent(
         if (existingApk.exists()) ApkInstaller.install(context, existingApk)
     }
 
+    /**
+     * 把已下载的安装包导出到系统 Download 文件夹。
+     *
+     * 文件名用服务器上的原名（WatchGallery_v0137_self.apk 这样），
+     * 用户在文件管理器里一眼就知道是哪个版本。
+     */
+    fun exportApk(name: String?) {
+        if (!existingApk.exists()) {
+            toast = "还没有下载好的安装包"
+            return
+        }
+        scope.launch {
+            val fileName = name?.substringAfterLast('/')?.ifBlank { null }
+                ?: "WatchGallery_${BuildConfig.VERSION_NAME}_update.apk"
+            val result = withContext(Dispatchers.IO) {
+                ApkExporter.exportToDownloads(context, existingApk, fileName)
+            }
+            toast = result.fold(
+                onSuccess = { "已导出到 $it" },
+                onFailure = { "导出失败：${it.message ?: "未知错误"}" }
+            )
+        }
+    }
+
     val localVer = BuildConfig.VERSION_NAME
 
+    Box(Modifier.fillMaxSize()) {
     ScalingScrollColumn(
         crownEvents = crownEvents,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 56.dp),
@@ -251,13 +282,22 @@ fun UpdateContent(
                 PrimaryButton("下载更新") { download(s.info) }
             }
             is UpdateState.Downloading -> Unit
-            is UpdateState.Ready -> item(key = "upd_act") {
-                PrimaryButton("安装") { install() }
+            is UpdateState.Ready -> {
+                item(key = "upd_act") {
+                    PrimaryButton("安装") { install() }
+                }
+                // 下载完成后可以把这包导出到 Download 文件夹，自己拿去用
+                item(key = "upd_act_export") {
+                    SecondaryButton("导出安装包") { exportApk(s.info.apkUrl) }
+                }
             }
             is UpdateState.Error -> {
                 if (existingApk.exists()) {
                     item(key = "upd_act_install") {
                         PrimaryButton("安装已下载的版本") { install() }
+                    }
+                    item(key = "upd_act_export") {
+                        SecondaryButton("导出安装包") { exportApk(null) }
                     }
                     item(key = "upd_act_retry") {
                         SecondaryButton("重新检查") { checkUpdate() }
@@ -269,6 +309,21 @@ fun UpdateContent(
                 }
             }
         }
+    }
+
+    // 导出结果提示：路径可能很长，这条提示允许换行并完整显示
+    // 2.6 秒后自己消失（比全局提示的 1.6 秒长，路径要给人看清的时间）
+    LaunchedEffect(toast) {
+        if (toast != null) {
+            delay(2600)
+            toast = null
+        }
+    }
+    InAppToast(
+        message = toast,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 46.dp),
+        maxLines = 8
+    )
     }
 }
 
