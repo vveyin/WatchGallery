@@ -68,6 +68,43 @@
                 <data android:mimeType="image/*" />
             </intent-filter>
         </activity>
+
+        <!--
+          多 Activity 结构：每屏一个 Activity，右划由 Wear OS 系统 swipe-to-dismiss
+          结束当前 Activity，自然露出下层页面。全部继承 BaseWearActivity 共用表冠采集，
+          用 Theme.WatchGallery（windowSwipeToDismiss=true）允许系统右划返回。
+        -->
+        <activity
+            android:name=".ViewerActivity"
+            android:configChanges="orientation|screenSize|screenLayout|uiMode|density|smallestScreenSize"
+            android:exported="false"
+            android:theme="@style/Theme.WatchGallery" />
+        <activity
+            android:name=".VideoActivity"
+            android:configChanges="orientation|screenSize|screenLayout|uiMode|density|smallestScreenSize"
+            android:exported="false"
+            android:theme="@style/Theme.WatchGallery" />
+        <!-- 编辑页禁用系统右划：调参数/涂鸦时左缘极易误触，返回只走页面内按钮 -->
+        <activity
+            android:name=".EditorActivity"
+            android:configChanges="orientation|screenSize|screenLayout|uiMode|density|smallestScreenSize"
+            android:exported="false"
+            android:theme="@style/Theme.WatchGallery.NoSwipeDismiss" />
+        <activity
+            android:name=".UpdateActivity"
+            android:configChanges="orientation|screenSize|screenLayout|uiMode|density|smallestScreenSize"
+            android:exported="false"
+            android:theme="@style/Theme.WatchGallery" />
+        <activity
+            android:name=".TrashActivity"
+            android:configChanges="orientation|screenSize|screenLayout|uiMode|density|smallestScreenSize"
+            android:exported="false"
+            android:theme="@style/Theme.WatchGallery" />
+        <activity
+            android:name=".PrivacyActivity"
+            android:configChanges="orientation|screenSize|screenLayout|uiMode|density|smallestScreenSize"
+            android:exported="false"
+            android:theme="@style/Theme.WatchGallery" />
     </application>
 
 </manifest>
