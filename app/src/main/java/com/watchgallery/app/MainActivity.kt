@@ -64,6 +64,16 @@ class MainActivity : ComponentActivity() {
     private var crownSpeed: Float = 1f
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // ── Wear OS 防右划退出（swipe-to-dismiss）──
+        // 主题属性 android:windowSwipeToDismiss 只在窗口创建时读取，必须在
+        // super.onCreate 之前 setTheme 才能生效。偏好独立存 "block_swipe_dismiss"，
+        // 默认 true（防误退出）。设置页切换后调用 recreate() 重建窗口来应用新主题。
+        val blockSwipeDismiss = getSharedPreferences("watch_gallery", Context.MODE_PRIVATE)
+            .getBoolean("block_swipe_dismiss", true)
+        setTheme(
+            if (blockSwipeDismiss) R.style.Theme_WatchGallery_NoSwipeDismiss
+            else R.style.Theme_WatchGallery
+        )
         super.onCreate(savedInstanceState)
         val crashedLastTime = CrashLogger.hasPending(this)
         CrashLogger.log(this, "MainActivity.onCreate start (crashedLastTime=$crashedLastTime)")
@@ -109,7 +119,8 @@ class MainActivity : ComponentActivity() {
                 } else {
                     AppNavigation(
                         viewModel,
-                        onCrownPrefsChanged = { applyCrownPrefs() }
+                        onCrownPrefsChanged = { applyCrownPrefs() },
+                        onRebuild = { recreate() }
                     )
                 }
             }
@@ -263,7 +274,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun AppNavigation(
     viewModel: GalleryViewModel,
-    onCrownPrefsChanged: () -> Unit
+    onCrownPrefsChanged: () -> Unit,
+    onRebuild: () -> Unit
 ) {
     // 统一的黑药丸提示（清除定时在 setContent 里）
     val deleteToast by viewModel.deleteToast.collectAsState()
@@ -352,8 +364,14 @@ private fun AppNavigation(
     val collapsedY = with(density) { LocalConfiguration.current.screenHeightDp.dp.toPx() }
     // 页面入栈动画用的屏宽（在组合阶段算好，供普通函数 navigate 使用）
     val enterWidthPx = with(density) { LocalConfiguration.current.screenWidthDp.dp.toPx() }.coerceAtLeast(1f)
-    // 三处抽屉统一用 DrawerState（0 = 收起，1 = 铺满），做法照抄 f-x
-    val settingsDrawer = rememberDrawerState(false)
+    // 三处抽屉统一用 DrawerState（0 = 收起，1 = 铺满），做法照抄 f-x。
+    // 切换「防右划退出」会 recreate()，重建后读这个一次性标志把设置抽屉重新展开，
+    // 让用户回到刚才的设置页，而不是被打回主界面。
+    val settingsDrawer = rememberDrawerState(
+        initiallyOpen = viewModel.reopenSettingsAfterRecreate.also {
+            viewModel.reopenSettingsAfterRecreate = false
+        }
+    )
     // 设置抽屉「视觉上还盖着屏幕」（含正在滑入 / 滑出）。
     // 不能直接用 settingsOpen：点返回 / 点收起时它立刻变 false，而抽屉还要滑 200~300ms
     // 才离开屏幕。拿它当「照片列数动画」的门，动画会整段演在抽屉背后，
@@ -837,6 +855,8 @@ private fun AppNavigation(
                 crownEvents = if (settingsOpen) crownEvents else emptyFlow(),
                 onBack = {},
                 onCrownPrefsChanged = onCrownPrefsChanged,
+                // 防右划退出开关改的是窗口主题属性，必须重建 Activity 才生效
+                onRebuildForSwipeDismiss = onRebuild,
                 onSubPageChanged = { settingsAtRoot = it },
                 onOpenTrash = { openTrash() },
                 backTick = settingsBackTick

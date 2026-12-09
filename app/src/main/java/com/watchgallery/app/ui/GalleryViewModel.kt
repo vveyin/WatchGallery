@@ -875,6 +875,33 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * 防止 Wear OS 系统右划退出（swipe-to-dismiss）。
+     *
+     * 华为 Watch4 等设备上，从屏幕左边缘右划会被系统当成「关闭当前 Activity」，
+     * 直接 finish 掉应用 = 退出软件。这是 Wear OS 的系统级手势，和 Android 10
+     * 手势导航（[blockGestures] 的 setSystemGestureExclusionRects）不是一回事，
+     * 只能靠主题属性 android:windowSwipeToDismiss=false 关闭。
+     *
+     * 该值在 MainActivity.onCreate 里于 super.onCreate 之前读取，用于 setTheme；
+     * 主题属性只在窗口创建时生效，所以设置页切换后会 recreate() 重建窗口。
+     * 默认开启（防止误退出），保存 key 独立于其它开关。
+     */
+    private val _blockSwipeDismiss = MutableStateFlow(prefs.getBoolean("block_swipe_dismiss", true))
+    val blockSwipeDismiss: StateFlow<Boolean> = _blockSwipeDismiss
+
+    fun setBlockSwipeDismiss(on: Boolean) {
+        _blockSwipeDismiss.value = on
+        prefs.edit().putBoolean("block_swipe_dismiss", on).apply()
+    }
+
+    /**
+     * 切换「防右划退出」需要 recreate() 重建窗口才能应用新主题。
+     * ViewModel 跨 recreate 存活，用这个一次性标志在重建后把设置抽屉重新展开，
+     * 免得用户切完开关被打回主界面。
+     */
+    var reopenSettingsAfterRecreate = false
+
+    /**
      * 使用系统返回手势：开启后由应用接管系统的返回事件（BackHandler）。
      *
      * 背景：部分手表把「屏幕中间右划」识别成系统返回手势，而系统默认行为是直接

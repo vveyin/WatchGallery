@@ -6,5 +6,18 @@
         <item name="android:windowFullscreen">true</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
+        <!-- Wear OS 标准：允许系统从屏幕边缘右划关闭 Activity（swipe-to-dismiss） -->
+        <item name="android:windowSwipeToDismiss">true</item>
+    </style>
+
+    <!--
+      防误触主题：关闭 Wear OS 的系统级右划退出（swipe-to-dismiss）。
+      华为 Watch4 上从边缘右划会被系统当成「关闭当前 Activity」直接退出软件，
+      这里按 Wear OS 官方做法把 windowSwipeToDismiss 设为 false。
+      运行时由 MainActivity 读取开关，在 super.onCreate 之前 setTheme 切换，
+      切换开关后 recreate() 让新主题生效。
+    -->
+    <style name="Theme.WatchGallery.NoSwipeDismiss" parent="Theme.WatchGallery">
+        <item name="android:windowSwipeToDismiss">false</item>
     </style>
 </resources>

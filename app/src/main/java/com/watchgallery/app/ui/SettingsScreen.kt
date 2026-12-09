@@ -96,6 +96,8 @@ fun SettingsScreen(
     crownEvents: Flow<Float>,
     onBack: () -> Unit,
     onCrownPrefsChanged: () -> Unit,
+    /** 切换「防右划退出」后需要重建窗口才能应用新主题：由 MainActivity 传入 recreate() */
+    onRebuildForSwipeDismiss: () -> Unit = {},
     onSubPageChanged: (Boolean) -> Unit = {},
     onOpenTrash: () -> Unit = {},
     onOpenLog: () -> Unit = {},
@@ -162,6 +164,7 @@ fun SettingsScreen(
                 viewModel = viewModel,
                 listState = mainListState,
                 crownEvents = if (subPage == SubPage.Main) crownEvents else emptyFlow(),
+                onRebuildForSwipeDismiss = onRebuildForSwipeDismiss,
                 onOpenTrash = onOpenTrash,
                 onOpenCrown = { subPage = SubPage.Crown },
                 onOpenTheme = { subPage = SubPage.Theme },
@@ -303,6 +306,7 @@ private fun SettingsMain(
     viewModel: GalleryViewModel,
     listState: androidx.compose.foundation.lazy.LazyListState,
     crownEvents: Flow<Float>,
+    onRebuildForSwipeDismiss: () -> Unit,
     onOpenTrash: () -> Unit,
     onOpenCrown: () -> Unit,
     onOpenTheme: () -> Unit,
@@ -330,6 +334,7 @@ private fun SettingsMain(
     val mixedMedia by viewModel.mixedMedia.collectAsState()
     val blockGestures by viewModel.blockGestures.collectAsState()
     val useSystemBack by viewModel.useSystemBack.collectAsState()
+    val blockSwipeDismiss by viewModel.blockSwipeDismiss.collectAsState()
     val screenShape by viewModel.screenShape.collectAsState()
     val viewMode by viewModel.viewMode.collectAsState()
     val hiddenFolders by viewModel.hiddenFolders.collectAsState()
@@ -476,6 +481,21 @@ private fun SettingsMain(
                 else "关 · 恢复系统默认（右划可能直接退出）",
                 onClick = { viewModel.setUseSystemBack(!useSystemBack) },
                 itemKey = "row_sysback"
+            )
+        }
+        item(key = "row_swipe_dismiss") {
+            SettingButton(
+                icon = if (blockSwipeDismiss) Icons.Filled.Block else Icons.Filled.SwipeRightAlt,
+                title = "防右划退出",
+                subtitle = if (blockSwipeDismiss)
+                    "开 · 禁用 Wear OS 右划退出，边缘右划不会退出软件"
+                else "关 · 右划回到系统默认，可能直接退出软件",
+                onClick = {
+                    viewModel.setBlockSwipeDismiss(!blockSwipeDismiss)
+                    viewModel.reopenSettingsAfterRecreate = true
+                    onRebuildForSwipeDismiss()
+                },
+                itemKey = "row_swipe_dismiss"
             )
         }
         item(key = "row_delete_mode") {
