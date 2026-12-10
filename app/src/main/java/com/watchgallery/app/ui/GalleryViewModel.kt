@@ -948,23 +948,6 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
      */
     var viewerThumb: androidx.compose.ui.graphics.painter.Painter? = null
 
-    // ── 多 Activity 导航参数 ──
-    // 拆成多 Activity 后，这些「当前页要看什么」的参数由 ViewModel 全局共享：
-    // 打开子 Activity 前写入，子 Activity onCreate 读取，避免用 Intent 序列化
-    // Photo（含 Uri）与 Painter。右划结束子 Activity 即回到下层，无需再维护导航栈。
-
-    /** 大图页当前要看的照片（从相册或最近删除点进来时写入） */
-    var navPhoto: Photo? = null
-
-    /** 视频播放器当前要看的视频 */
-    var navVideo: Photo? = null
-
-    /** 大图翻页用的列表快照（点开瞬间固化，避免异步刷新导致 index 错位） */
-    var navViewerList: List<Photo>? = null
-
-    /** 大图页是否来自最近删除（决定删除 = 彻底删除还是移到回收站） */
-    var navViewerFromTrash: Boolean = false
-
     /**
      * 全局提示：所有操作反馈统一走黑药丸 InAppToast（与删除提示同一个通道），
      * 不再用 Material Snackbar / 系统 Toast，避免同一个应用里出现三种提示样式。
