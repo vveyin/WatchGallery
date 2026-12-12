@@ -382,6 +382,20 @@ private fun AppNavigation(
     var settingsOpen by remember { mutableStateOf(false) }
     var settingsAtRoot by remember { mutableStateOf(true) }  // 设置是否在一级菜单
     var settingsBackTick by remember { mutableIntStateOf(0) } // 通知设置页「系统返回：退回一级菜单」
+
+    // ── 首次打开的上拉引导 ──
+    // 没看过就在相册主页浮一层「整屏压暗 + 底部上滑提示 + 箭头上浮动画」，
+    // 教用户「从底部上滑打开设置」。看过一次记入偏好，不再自动弹；设置里可手动重看。
+    var showDrawerGuide by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        val sp = context.getSharedPreferences("watch_gallery", android.content.Context.MODE_PRIVATE)
+        if (!sp.getBoolean("drawer_guide_shown", false)) {
+            showDrawerGuide = true
+            sp.edit().putBoolean("drawer_guide_shown", true).apply()
+        }
+    }
+    // 用户已经成功上滑打开设置 → 自动收起引导
+    LaunchedEffect(settingsOpen) { if (settingsOpen) showDrawerGuide = false }
     // 使用系统返回手势（默认开）：接管系统返回键/中间右划，逐层返回而非直接退出软件。
     val useSystemBack by viewModel.useSystemBack.collectAsState()
 
@@ -863,6 +877,11 @@ private fun AppNavigation(
                 onRebuildForSwipeDismiss = onRebuild,
                 onSubPageChanged = { settingsAtRoot = it },
                 onOpenTrash = { openTrash() },
+                // 先收起抽屉，再浮出首次引导（教学动画盖在主页上演示「从底部上滑」）
+                onShowDrawerGuide = {
+                    closeSettings()
+                    showDrawerGuide = true
+                },
                 backTick = settingsBackTick
             )
         }
@@ -935,6 +954,13 @@ private fun AppNavigation(
         InAppToast(
             message = deleteToast,
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 42.dp)
+        )
+
+        // 首次打开的上拉引导：压在最上层（连设置抽屉一起盖住），点任意处关闭
+        com.watchgallery.app.ui.DrawerGuideOverlay(
+            visible = showDrawerGuide,
+            isRound = isRound,
+            onDismiss = { showDrawerGuide = false }
         )
     }
     }

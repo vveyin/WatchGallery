@@ -208,6 +208,9 @@ class MediaRepository(private val context: Context) {
         // 图片与视频的 MediaStore _ID 来自不同表，可能撞号；按「类型:id」命名空间去重，
         // 否则一张 id=5 的图片会把 id=5 的视频顶掉。uri 仍做第一重去重。
         val usedIds = HashSet<String>()
+        // 「名称 + 大小」去重键：同一文件可能同时以 content://（MediaStore 索引）
+        // 和 file://（应用导入目录直扫）出现，uri 与 id 都不同，前面的去重挡不住。
+        val usedNames = HashSet<String>()
         var imagesRows = 0
         var filesRows = 0
         var videosRows = 0
@@ -221,6 +224,14 @@ class MediaRepository(private val context: Context) {
                 if (collected.containsKey(photo.uri.toString())) return@forEach
                 val idKey = "${if (photo.isVideo) "v" else "i"}:${photo.id}"
                 if (!usedIds.add(idKey)) return@forEach
+                // 再按「名称 + 大小」挡一次 content:// / file:// 双份：只对 file:// 生效，
+                // content:// 全部保留，避免误杀不同目录下的同名图片。
+                val nameKey = "${photo.displayName}:${photo.size}"
+                if (photo.uri.scheme == "file") {
+                    if (!usedNames.add(nameKey)) return@forEach
+                } else {
+                    usedNames.add(nameKey)
+                }
                 collected[photo.uri.toString()] = photo
             }
         }
@@ -407,7 +418,10 @@ class MediaRepository(private val context: Context) {
                     while (cursor.moveToNext()) {
                         val id = cursor.getLong(idCol)
                         val uri = ContentUris.withAppendedId(collection, id)
-                        if (!seen.add(uri.toString())) continue
+                        // 同 queryImages：按绝对路径去重，挡同文件的多条 MediaStore 记录
+                        val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
+                        val dedupKey = if (!dataPath.isNullOrBlank()) "d:$dataPath" else "u:$uri"
+                        if (!seen.add(dedupKey)) continue
                         var date = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
                         if (date == 0L && modCol >= 0) date = cursor.getLong(modCol)
                         val bucket = if (bucketCol >= 0) cursor.getString(bucketCol) ?: "其他" else "其他"
@@ -458,6 +472,7 @@ class MediaRepository(private val context: Context) {
             MediaStore.MediaColumns.DATA
         )
         val out = mutableListOf<Photo>()
+        val seen = HashSet<String>()
         try {
             val selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE}=?"
             val args = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString())
@@ -474,6 +489,10 @@ class MediaRepository(private val context: Context) {
                 val dataCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
+                    // files 表同样可能对同一文件返回多条记录；按绝对路径去重（取不到退回 id）
+                    val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
+                    val dedupKey = if (!dataPath.isNullOrBlank()) "d:$dataPath" else "u:$id"
+                    if (!seen.add(dedupKey)) continue
                     var date = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
                     if (date == 0L && modCol >= 0) date = cursor.getLong(modCol)
                     out.add(
@@ -541,7 +560,12 @@ class MediaRepository(private val context: Context) {
                     while (cursor.moveToNext()) {
                         val id = cursor.getLong(idCol)
                         val uri = ContentUris.withAppendedId(collection, id)
-                        if (!seen.add(uri.toString())) continue
+                        // 同一物理文件可能被 MediaStore 登记了多条记录（不同 _ID、同一 DATA），
+                        // 只按 uri 去重挡不住 —— 相册里每张图就会显示两次。
+                        // 优先用绝对路径作为去重键，取不到（个别 ROM 返回 null）再退回 uri。
+                        val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
+                        val dedupKey = if (!dataPath.isNullOrBlank()) "d:$dataPath" else "u:$uri"
+                        if (!seen.add(dedupKey)) continue
                         var date = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
                         if (date == 0L && modCol >= 0) date = cursor.getLong(modCol)
                         // 恢复图：系统 DATE_ADDED 是只读的、被强制设成恢复时间。
@@ -594,6 +618,7 @@ class MediaRepository(private val context: Context) {
             MediaStore.MediaColumns.DATA
         )
         val out = mutableListOf<Photo>()
+        val seen = HashSet<String>()
         try {
             val selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE}=?"
             val args = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString())
@@ -609,6 +634,10 @@ class MediaRepository(private val context: Context) {
                 val dataCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
+                    // files 表同样可能对同一文件返回多条记录；按绝对路径去重（取不到退回 id）
+                    val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
+                    val dedupKey = if (!dataPath.isNullOrBlank()) "d:$dataPath" else "u:$id"
+                    if (!seen.add(dedupKey)) continue
                     var date = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
                     if (date == 0L && modCol >= 0) date = cursor.getLong(modCol)
                     out.add(

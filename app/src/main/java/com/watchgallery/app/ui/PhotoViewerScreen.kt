@@ -534,8 +534,13 @@ fun PhotoViewerScreen(
                             } else null
                             val bigState = bigPainter.state
                             val loaded = bigState is AsyncImagePainter.State.Success
-                            val useThumb = d == 0 && !loaded && thumb != null &&
-                                    p.uri.toString() == startUri
+                            // 低清打底图只在放大换档（tier>1）且大图还没解码好时出现。
+                            val showBase = basePainter != null && !loaded
+                            // 缩略图秒显只用于「未放大的首张图」：一旦放大（tier>1）或已有
+                            // 低清打底图，就必须让位，否则缩略图（Crop 满屏）会和打底图
+                            // （Fit+缩放）同时绘制 —— 看起来就是「同一张图显示了两次」。
+                            val useThumb = d == 0 && !loaded && !showBase && tier == 1 &&
+                                    thumb != null && p.uri.toString() == startUri
                             val bigAlpha by animateFloatAsState(
                                 targetValue = if (useThumb) 0f else 1f,
                                 animationSpec = tween(160),

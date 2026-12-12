@@ -101,6 +101,8 @@ fun SettingsScreen(
     onSubPageChanged: (Boolean) -> Unit = {},
     onOpenTrash: () -> Unit = {},
     onOpenLog: () -> Unit = {},
+    /** 重新播放「从底部上滑打开设置」的首次引导 */
+    onShowDrawerGuide: () -> Unit = {},
     /** 系统返回令牌：父级递增时，若停在二级页就用滑出动画退回一级菜单。 */
     backTick: Int = 0
 ) {
@@ -175,7 +177,8 @@ fun SettingsScreen(
                 onOpenHidden = { subPage = SubPage.Hidden },
                 onOpenUpdate = { subPage = SubPage.Update },
                 onOpenAbout = { subPage = SubPage.About },
-                onOpenLog = { subPage = SubPage.Log }
+                onOpenLog = { subPage = SubPage.Log },
+                onShowDrawerGuide = onShowDrawerGuide
             )
         }
 
@@ -317,7 +320,8 @@ private fun SettingsMain(
     onOpenHidden: () -> Unit,
     onOpenUpdate: () -> Unit,
     onOpenAbout: () -> Unit,
-    onOpenLog: () -> Unit
+    onOpenLog: () -> Unit,
+    onShowDrawerGuide: () -> Unit
 ) {
     val themeMode by viewModel.themeMode.collectAsState()
     val sortMode by viewModel.sortMode.collectAsState()
@@ -711,6 +715,16 @@ private fun SettingsMain(
                     )
                 },
                 itemKey = "row_clear_apk"
+            )
+        }
+        // 首次打开时有一条「从底部上滑打开设置」的引导动画；这一项让用户随时能重看
+        item(key = "row_drawer_guide") {
+            SettingButton(
+                icon = Icons.Filled.SwipeUp,
+                title = "重新显示引导动画",
+                subtitle = "再次演示从底部上滑打开设置",
+                onClick = onShowDrawerGuide,
+                itemKey = "row_drawer_guide"
             )
         }
 
