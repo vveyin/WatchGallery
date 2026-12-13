@@ -61,7 +61,7 @@ import java.util.concurrent.Executors
 object BlurBackdrop {
 
     /** 背景通道：gallery = 相册/设置/最近删除；viewer = 看图/编辑。各自抓图、各自渲染。 */
-    enum class Channel { GALLERY, VIEWER }
+    enum class Channel { GALLERY, VIEWER, SETTINGS }
 
     /** 截图的缩小倍数：越小越快、越糊。手表 400px 屏 → 133px 小图。 */
     private const val DOWNSCALE = 3
@@ -85,7 +85,12 @@ object BlurBackdrop {
         fun publish(img: ImageBitmap) { image = img; generation++ }
     }
 
-    private val slots = mapOf(Channel.GALLERY to Slot(), Channel.VIEWER to Slot())
+    private val slots = mapOf(
+        Channel.GALLERY to Slot(),
+        Channel.VIEWER to Slot(),
+        // 设置界面自己那张：二级菜单拿它做毛玻璃底（糊的是一级菜单，不是相册）
+        Channel.SETTINGS to Slot()
+    )
     private fun slot(c: Channel) = slots.getValue(c)
 
     /** 取某条通道当前的糊图（供 BlurBand 读取）。 */
@@ -127,36 +132,55 @@ object BlurBackdrop {
         val h = decor.height
         if (w <= 0 || h <= 0) return
 
-        s.refreshing = true
-        s.lastWindow = java.lang.ref.WeakReference(window)
         val bw = (w / DOWNSCALE).coerceAtLeast(1)
         val bh = (h / DOWNSCALE).coerceAtLeast(1)
-        val bitmap = runCatching {
-            Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
-        }.getOrNull()
-        if (bitmap == null) {
-            s.refreshing = false
-            return
-        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            runCatching {
+            // ⚠️ PixelCopy 要求**目标位图与 srcRect 尺寸严格一致**，不等就直接回调
+            // ERROR_DESTINATION_INVALID —— 以前这里传的是缩小 3 倍的位图 + 全屏 srcRect，
+            // 于是每一帧都被系统拒收、图永远是 null，界面上只是一层深灰纯色（「没有毛玻璃」）。
+            // 现在按全尺寸接帧，缩放在后台线程做。
+            val full = runCatching {
+                Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            }.getOrNull()
+            if (full == null) {
+                s.refreshing = false
+                return
+            }
+            s.refreshing = true
+            s.lastWindow = java.lang.ref.WeakReference(window)
+            val posted = runCatching {
                 PixelCopy.request(
                     window,
                     Rect(0, 0, w, h),
-                    bitmap,
+                    full,
                     { result ->
                         if (result == PixelCopy.SUCCESS) {
-                            blurAndPublish(bitmap, channel)
+                            blurAndPublish(full, channel, bw, bh)
                         } else {
+                            full.recycle()
                             finish(BitmapFailure("PixelCopy result=$result"), channel)
                         }
                     },
                     Handler(Looper.getMainLooper())
                 )
-            }.onFailure { finish(BitmapFailure(it.message ?: "PixelCopy 失败"), channel) }
+            }
+            if (posted.isFailure) {
+                full.recycle()
+                finish(BitmapFailure(posted.exceptionOrNull()?.message ?: "PixelCopy 失败"), channel)
+            }
         } else {
-            // API 24/25 没有 PixelCopy：直接让 DecorView 画到软件位图（在主线程，几十毫秒）
+            // API 24/25 没有 PixelCopy：直接让 DecorView 画到软件位图（在主线程，几十毫秒）。
+            // 这里可以一开始就画到缩小图上，canvas 自己带缩放。
+            val bitmap = runCatching {
+                Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+            }.getOrNull()
+            if (bitmap == null) {
+                s.refreshing = false
+                return
+            }
+            s.refreshing = true
+            s.lastWindow = java.lang.ref.WeakReference(window)
             val ok = runCatching {
                 val canvas = android.graphics.Canvas(bitmap)
                 canvas.scale(1f / DOWNSCALE, 1f / DOWNSCALE)
@@ -217,11 +241,20 @@ object BlurBackdrop {
         main.postDelayed(task, delayMs)
     }
 
-    private fun blurAndPublish(source: Bitmap, channel: Channel) {
+    /**
+     * 后台线程：先缩到 [DOWNSCALE] 分之一（渲染分辨率足够，糊完只剩色块），再糊、再发布。
+     * [targetW]/[targetH] 为 0 表示传进来的已经是缩小图（旧 API 那条路径）。
+     */
+    private fun blurAndPublish(source: Bitmap, channel: Channel, targetW: Int = 0, targetH: Int = 0) {
         worker.execute {
-            val out = runCatching { renderScriptBlur(source) }
-                .getOrElse { runCatching { stackBlur(source, 10) }.getOrElse { source } }
+            val small = if (targetW > 0 && targetH > 0 &&
+                (source.width != targetW || source.height != targetH)
+            ) runCatching { Bitmap.createScaledBitmap(source, targetW, targetH, true) }
+                .getOrDefault(source) else source
+            val out = runCatching { renderScriptBlur(small) }
+                .getOrElse { runCatching { stackBlur(small, 10) }.getOrElse { small } }
             val img = runCatching { out.asImageBitmap() }.getOrNull()
+            if (small !== source) runCatching { source.recycle() }
             main.post {
                 if (img != null) {
                     slot(channel).publish(img)

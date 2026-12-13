@@ -39,6 +39,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +62,30 @@ import kotlinx.coroutines.flow.emptyFlow
  * 分屏规则与主界面一致：关闭「图片与视频共同展示」时图片、视频分两屏（底部半透明索引条
  * 指示当前屏，左右滑动切换）；开启时合并成一条列表按删除时间倒序平铺（单屏、无索引条）。
  */
+/**
+ * 最近删除的背板（毛玻璃）。
+ *
+ * 它本质上就是设置里的一屏二级菜单，所以用**和设置二级页同一张底**：
+ * SETTINGS 通道那张（一级菜单的糊图），没有时退回相册那张。
+ * 这块背板由调用方放在「钉住不动」的那一层 —— 右划返回时它原地淡出，
+ * 跟手位移的是上面的界面元素。
+ */
+@Composable
+fun TrashBackdrop(blurEnabled: Boolean) {
+    val config = LocalConfiguration.current
+    val density = LocalDensity.current
+    val h = with(density) { config.screenHeightDp.dp.toPx() }
+    BlurBand(
+        heightPx = { h },
+        dim = 0.45f,
+        image = BlurBackdrop.imageOf(BlurBackdrop.Channel.SETTINGS)
+            ?: BlurBackdrop.imageOf(BlurBackdrop.Channel.GALLERY),
+        channel = BlurBackdrop.Channel.SETTINGS,
+        // 关模糊时是纯色底，开了模糊但还没抓到图时也是纯色（不会露黑）
+        solidColor = if (blurEnabled) null else MaterialTheme.colorScheme.background
+    )
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TrashScreen(

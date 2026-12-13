@@ -115,13 +115,15 @@ data class ScanReport(
     val dirHits: Int = 0,
     val importedCount: Int = 0,
     val scanTriggered: Boolean = false,
+    /** 最后一道去重合并掉的重复条目数（同一张图被系统登记了多次） */
+    val dupMerged: Int = 0,
     val roots: List<String> = emptyList(),
     val errors: List<String> = emptyList()
 ) {
     val summary: String
         get() = "系统 Android $sdk · 权限${if (permissionGranted) "已授予" else "未授予"}\n" +
                 "媒体库 $imagesRows 条 · 文件表 $filesRows 条 · 视频 $videosRows 条\n" +
-                "目录扫描 $dirHits 张 · 已导入 $importedCount 张"
+                "目录扫描 $dirHits 张 · 已导入 $importedCount 张 · 合并重复 $dupMerged 张"
 }
 
 data class ScanResult(val photos: List<Photo>, val report: ScanReport)
@@ -281,7 +283,32 @@ class MediaRepository(private val context: Context) {
         val imported = scanImported()
         addAll(imported)
 
-        val sorted = collected.values.sortedByDescending { it.dateAdded }
+        // 6) 最后一道防线：同一张照片被系统登记多条时，前面按 uri / _ID / 路径的去重仍可能漏
+        //    （例如一条是 content://、另一条路径前缀写法不同）。这里按「内容指纹」再合并一次：
+        //    · 同目录 + 同名 + 同大小 —— 同名文件不可能共存于一个目录，命中必然是同一条记录；
+        //    · 跨目录的同名 + 同大小 + 同日期 —— 同步工具重复拷贝的同一张。
+        //    保留先到的（images 表在前，content:// 天然优先于 file://）。
+        val merged = LinkedHashMap<String, Photo>(collected.size)
+        val byName = HashSet<String>()
+        val byFingerprint = HashSet<String>()
+        var dupMerged = 0
+        collected.values.forEach { photo ->
+            val type = if (photo.isVideo) "v" else "i"
+            val lowerName = photo.displayName.lowercase()
+            val nameKey = "$type|${photo.folderPath.lowercase()}|$lowerName|${photo.size}"
+            val fpKey = "$type|$lowerName|${photo.size}|${photo.dateAdded}"
+            val hasSize = photo.size > 0L
+            val hasDate = photo.dateAdded > 0L
+            if (nameKey in byName || (hasSize && hasDate && fpKey in byFingerprint)) {
+                dupMerged++
+                return@forEach
+            }
+            byName.add(nameKey)
+            if (hasSize && hasDate) byFingerprint.add(fpKey)
+            merged[photo.uri.toString()] = photo
+        }
+
+        val sorted = merged.values.sortedByDescending { it.dateAdded }
         ScanResult(
             photos = sorted,
             report = ScanReport(
@@ -293,6 +320,7 @@ class MediaRepository(private val context: Context) {
                 dirHits = dirHits,
                 importedCount = imported.size,
                 scanTriggered = scanTriggered,
+                dupMerged = dupMerged,
                 roots = candidateDirs().map { it.absolutePath },
                 errors = errors
             )
@@ -334,8 +362,34 @@ class MediaRepository(private val context: Context) {
     /** 从 MediaStore 的 RELATIVE_PATH / DATA 推出文件夹路径 */
     private fun folderOf(relative: String?, dataPath: String?, fallback: String): String = when {
         !relative.isNullOrBlank() -> normalizeFolder(relative)
-        !dataPath.isNullOrBlank() -> normalizeFolder(dataPath.substringBeforeLast('/', ""))
+        !dataPath.isNullOrBlank() -> normalizeFolder(canonicalPath(dataPath)?.substringBeforeLast('/', ""))
         else -> normalizeFolder(fallback)
+    }
+
+    /**
+     * 把 MediaStore 返回的 `_data` 规范成同一种前缀。
+     *
+     * 同一张照片在不同 ROM 上可能被同时登记成
+     * `/storage/emulated/0/DCIM/x.jpg`、`/data/media/0/DCIM/x.jpg`、
+     * `/mnt/user/0/primary/DCIM/x.jpg` 等几种写法（华为 / 部分定制 ROM 实测如此）。
+     * 只按原始字符串比较会把同一个文件当成两张，相册里就出现「每张图都显示两次」。
+     * 这里统一收敛到 `/storage/emulated/N/...`，再做去重。
+     */
+    private fun canonicalPath(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        var p = raw.replace('\\', '/').replace(Regex("/{2,}"), "/")
+        p = when {
+            p.startsWith("/data/media/") ->
+                p.replaceFirst(Regex("^/data/media/(\\d+)/"), "/storage/emulated/$1/")
+            p.startsWith("/mnt/user/") -> p
+                .replaceFirst(Regex("^/mnt/user/(\\d+)/primary/"), "/storage/emulated/$1/")
+                .replaceFirst(Regex("^/mnt/user/(\\d+)/emulated/(\\d+)/"), "/storage/emulated/$2/")
+            p.startsWith("/mnt/runtime/") || p.startsWith("/mnt/pass_through/") ->
+                p.replaceFirst(Regex("^/mnt/(?:runtime/[^/]+|pass_through/\\d+)/emulated/(\\d+)/"), "/storage/emulated/$1/")
+            p.startsWith("/sdcard/") -> "/storage/emulated/0/" + p.removePrefix("/sdcard/")
+            else -> p
+        }
+        return p.trimEnd('/')
     }
 
     // ---------------------------------------------------------------- MediaStore
@@ -420,7 +474,7 @@ class MediaRepository(private val context: Context) {
                         val uri = ContentUris.withAppendedId(collection, id)
                         // 同 queryImages：按绝对路径去重，挡同文件的多条 MediaStore 记录
                         val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
-                        val dedupKey = if (!dataPath.isNullOrBlank()) "d:$dataPath" else "u:$uri"
+                        val dedupKey = canonicalPath(dataPath)?.let { "d:$it" } ?: "u:$uri"
                         if (!seen.add(dedupKey)) continue
                         var date = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
                         if (date == 0L && modCol >= 0) date = cursor.getLong(modCol)
@@ -491,7 +545,7 @@ class MediaRepository(private val context: Context) {
                     val id = cursor.getLong(idCol)
                     // files 表同样可能对同一文件返回多条记录；按绝对路径去重（取不到退回 id）
                     val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
-                    val dedupKey = if (!dataPath.isNullOrBlank()) "d:$dataPath" else "u:$id"
+                    val dedupKey = canonicalPath(dataPath)?.let { "d:$it" } ?: "u:$id"
                     if (!seen.add(dedupKey)) continue
                     var date = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
                     if (date == 0L && modCol >= 0) date = cursor.getLong(modCol)
@@ -564,7 +618,7 @@ class MediaRepository(private val context: Context) {
                         // 只按 uri 去重挡不住 —— 相册里每张图就会显示两次。
                         // 优先用绝对路径作为去重键，取不到（个别 ROM 返回 null）再退回 uri。
                         val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
-                        val dedupKey = if (!dataPath.isNullOrBlank()) "d:$dataPath" else "u:$uri"
+                        val dedupKey = canonicalPath(dataPath)?.let { "d:$it" } ?: "u:$uri"
                         if (!seen.add(dedupKey)) continue
                         var date = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
                         if (date == 0L && modCol >= 0) date = cursor.getLong(modCol)
@@ -636,7 +690,7 @@ class MediaRepository(private val context: Context) {
                     val id = cursor.getLong(idCol)
                     // files 表同样可能对同一文件返回多条记录；按绝对路径去重（取不到退回 id）
                     val dataPath = if (dataCol >= 0) cursor.getString(dataCol) else null
-                    val dedupKey = if (!dataPath.isNullOrBlank()) "d:$dataPath" else "u:$id"
+                    val dedupKey = canonicalPath(dataPath)?.let { "d:$it" } ?: "u:$id"
                     if (!seen.add(dedupKey)) continue
                     var date = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
                     if (date == 0L && modCol >= 0) date = cursor.getLong(modCol)

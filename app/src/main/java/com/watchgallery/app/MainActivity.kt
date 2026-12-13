@@ -292,7 +292,10 @@ private fun AppNavigation(
     // 这样退出时露出的就是正确的来源，不会先闪一下图片列表。
     var viewerUnder by remember { mutableStateOf<Screen>(Screen.Gallery) }
     // 右划返回共享的水平进度：顶层 SwipeBackContainer 写它，常驻底层读它做跟手缓动。
-    val swipeOffset = remember { androidx.compose.animation.core.Animatable(0f) }
+    val swipeOffset = remember { com.watchgallery.app.ui.SwipeProgress(0f) }
+    // 松手之后「下层」自己的那一段收尾（长尾减速 / 弹两下）：与 0o0next 同一套。
+    // 常驻底层（相册 / 回收站）在绘制阶段读它，所以弹的时候只重绘、不重组。
+    val underMotion = remember { com.watchgallery.app.ui.UnderMotion() }
     // 回收站一旦打开过就常驻在组合里（与相册并列的一层），避免看图退出时被销毁重建。
     var trashOpened by remember { mutableStateOf(false) }
     // 从抽屉进入回收站时记下抽屉进度与来源，退出回收站时恢复到「刚刚划到的位置」。
@@ -382,6 +385,8 @@ private fun AppNavigation(
     var settingsOpen by remember { mutableStateOf(false) }
     var settingsAtRoot by remember { mutableStateOf(true) }  // 设置是否在一级菜单
     var settingsBackTick by remember { mutableIntStateOf(0) } // 通知设置页「系统返回：退回一级菜单」
+    // 设置的显示方式：底部抽屉 / 视频右边第四屏（默认）。两者共用同一份 SettingsScreen。
+    val settingsPlacement by viewModel.settingsPlacement.collectAsState()
 
     // ── 首次打开的上拉引导 ──
     // 没看过就在相册主页浮一层「整屏压暗 + 底部上滑提示 + 箭头上浮动画」，
@@ -423,8 +428,16 @@ private fun AppNavigation(
     fun navigate(to: Screen) {
         backStack.add(to)
         navScope.launch {
+            // 入栈时下层要跟着 p 从「贴齐」缩回小一号：先把收尾控制权交还回去，
+            // 否则会停在上一趟手势留下的值上，看着像没缩回去。
+            underMotion.reset()
             enterOffset.snapTo(enterWidthPx)
-            enterOffset.animateTo(0f, tween(260, easing = FastOutSlowInEasing))
+            // 与 0o0next 一致：380ms 的长尾缓出（起步快、末段慢慢贴住），
+            // 太短会看起来像「瞬间切页」，看不出是从右边滑进来的。
+            enterOffset.animateTo(
+                0f,
+                tween(380, easing = com.watchgallery.app.ui.PAGE_EASE)
+            )
         }
     }
 
@@ -442,6 +455,7 @@ private fun AppNavigation(
         if (popTick > 0) {
             swipeOffset.snapTo(0f)
             enterOffset.snapTo(0f)
+            underMotion.reset()
             suppressDrawerCover = false
         }
     }
@@ -452,6 +466,9 @@ private fun AppNavigation(
      * 毛玻璃背板则留在原处，正好当回收站的模糊背景。
      */
     fun openTrash() {
+        // 回收站的背板就是「设置那一屏」的糊图（SETTINGS 通道）：进门之后先把这道抓图门关上，
+        // 免得它在本页静止时把回收站自己拍进去，越看越糊。
+        BlurBackdrop.setCovered(true, BlurBackdrop.Channel.SETTINGS)
         drawerProgressBeforeTrash = settingsDrawer.progress.floatValue
         trashFromDrawer = true
         trashOpened = true
@@ -464,6 +481,8 @@ private fun AppNavigation(
     /** 从回收站退出：回到相册，抽屉本来就一直展开着，只需恢复可交互状态。 */
     fun onTrashBack() {
         goBack()
+        // 回到设置那一屏：把抓图门交还回去，静止 100ms 后会补一张干净底图
+        BlurBackdrop.setCovered(false, BlurBackdrop.Channel.SETTINGS)
         if (trashFromDrawer) {
             settingsOpen = drawerProgressBeforeTrash > 0.5f
             settingsAtRoot = true
@@ -508,6 +527,12 @@ private fun AppNavigation(
                     settingsBackTick++
                 }
             }
+            // 设置做成第四屏时：先退二级页，再退回视频屏（不退出软件）
+            settingsPlacement == GalleryViewModel.SettingsPlacement.PAGE &&
+                viewModel.currentPage.value == viewModel.settingsPageIndex -> {
+                if (settingsAtRoot) viewModel.setCurrentPage(viewModel.PAGE_VIDEOS)
+                else settingsBackTick++
+            }
             backStack.size > 1 -> {
                 if (backStack.last() is Screen.Trash) onTrashBack() else goBack()
             }
@@ -517,6 +542,32 @@ private fun AppNavigation(
                 // 华为 Watch4 上「屏幕内右划」正是走到这里；消费掉就不会 finish Activity
                 // 退出软件。退出仍可关掉「使用系统返回手势」开关后由系统处理。
             }
+        }
+    }
+
+    // ── 切换「显示方式」后立刻生效 ──
+    // 抽屉 → 第四屏：收起抽屉，直接翻到设置那一屏；
+    // 第四屏 → 抽屉：先退回视频屏（回到主界面），1 秒后播「从底部上滑」引导，
+    // 免得用户改完不知道设置去哪儿了。
+    var lastPlacement by remember { mutableStateOf(settingsPlacement) }
+    LaunchedEffect(settingsPlacement) {
+        val prev = lastPlacement
+        lastPlacement = settingsPlacement
+        if (prev == settingsPlacement) return@LaunchedEffect
+        if (settingsPlacement == GalleryViewModel.SettingsPlacement.PAGE) {
+            if (settingsOpen) closeSettings()
+            viewModel.setCurrentPage(viewModel.settingsPageIndex)
+        } else {
+            if (viewModel.currentPage.value == viewModel.settingsPageIndex) {
+                viewModel.setCurrentPage(viewModel.PAGE_VIDEOS)
+            }
+            if (settingsOpen) closeSettings()
+            // 切回抽屉后设置又回到一级菜单，返回键的行为也要跟着复位
+            settingsAtRoot = true
+            // 回到主界面之后 1 秒再演，别和翻页 / 抽屉收起挤在一起。
+            // 这 1 秒里要是用户已经自己上滑打开了抽屉，就别再盖一层引导。
+            delay(1000)
+            if (!settingsOpen) showDrawerGuide = true
         }
     }
 
@@ -651,7 +702,32 @@ private fun AppNavigation(
                         }
                     },
                     onOpenSettings = { if (tapAllowed()) openSettings() },
-                    onCheckUpdate = { if (tapAllowed()) navigate(Screen.Update) }
+                    onCheckUpdate = { if (tapAllowed()) navigate(Screen.Update) },
+                    // 设置做成第四屏时的内容：与抽屉里那份是同一个 SettingsScreen。
+                    // 第四屏是**一页**，不是浮层：底就是普通页面底色（纯色），
+                    // 不铺毛玻璃 —— 一页设置后面透出相册的糊影，看着又脏又乱。
+                    // 毛玻璃只留给二级菜单（那是浮层，见 SettingsScreen 里的 BlurBand）。
+                    settingsPage = { pageCrown ->
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(androidx.compose.material3.MaterialTheme.colorScheme.background)
+                        ) {
+                            SettingsScreen(
+                                viewModel = viewModel,
+                                isRound = isRound,
+                                crownEvents = pageCrown,
+                                onBack = {},
+                                onCrownPrefsChanged = onCrownPrefsChanged,
+                                onRebuildForSwipeDismiss = onRebuild,
+                                onSubPageChanged = { settingsAtRoot = it },
+                                onOpenTrash = { openTrash() },
+                                onShowDrawerGuide = { showDrawerGuide = true },
+                                backTick = settingsBackTick
+                            )
+                        }
+                    },
+                    settingsPageAtRoot = settingsAtRoot
                 )
                 is Screen.Viewer -> {
                     val cp = currentPhoto
@@ -814,7 +890,9 @@ private fun AppNavigation(
                     if (galleryIsBack) {
                         // 取「入栈进度」与「返回进度」的较大值：入栈时从 1→0 平滑退开，
                         // 右划返回时从 0→1 平滑回正，两段共用同一条曲线。
-                        val t = backLayerTransform(maxOf(enterOffset.value, swipeOffset.value), navWidthPx)
+                        val t = backLayerTransform(
+                            maxOf(enterOffset.value, swipeOffset.value), navWidthPx, underMotion
+                        )
                         scaleX = t.scale; scaleY = t.scale
                         translationX = t.translationX; alpha = t.alpha
                     } else {
@@ -849,14 +927,21 @@ private fun AppNavigation(
             enabled = !settingsOpen && current is Screen.Gallery && !selectionMode,
             blurEnabled = blurBackdrop,
             coverProgress = drawerCover,
-            // 三屏：图集 / 图片 / 视频；共同展示时是图集 / 图片（含视频）两屏
-            pageCount = if (mixedMedia) 2 else 3,
+            // 三屏：图集 / 图片 / 视频；共同展示时是图集 / 图片（含视频）两屏；
+            // 设置做成第四屏时再多一格（索引条跟着多一段）
+            pageCount = when {
+                mixedMedia -> if (settingsPlacement == GalleryViewModel.SettingsPlacement.PAGE) 3 else 2
+                settingsPlacement == GalleryViewModel.SettingsPlacement.PAGE -> 4
+                else -> 3
+            },
             pageProgress = pageProgressProvider,
             // 图集详情里整条索引条都不画：那一屏是二级菜单，底部只留图集抽屉的把手
             handleAlpha = { if (openCollectionId != null) 0f else navBarAlpha.value },
-            // 进图集详情时底部让给图集自己的抽屉；看图 / 多选 / 设置展开时也不接管
+            // 进图集详情时底部让给图集自己的抽屉；看图 / 多选 / 设置展开时也不接管。
+            // 设置做成了第四屏时底部没有抽屉可拉，整条只当页面指示器。
             handleEnabled = !settingsOpen && current is Screen.Gallery &&
-                !selectionMode && openCollectionId == null,
+                !selectionMode && openCollectionId == null &&
+                settingsPlacement == GalleryViewModel.SettingsPlacement.DRAWER,
             // 底部把手区长按 3 秒进入隐私空间（二级菜单，右划返回）
             onLongPressPrivacy = {
                 if (!settingsOpen && current is Screen.Gallery && !selectionMode) {
@@ -866,8 +951,11 @@ private fun AppNavigation(
             onOpened = { settingsOpen = true },
             onClosed = { settingsOpen = false }
         ) {
-            // 背景透明：毛玻璃背板由 SettingsDrawer 画，设置条目浮在上面
-            SettingsScreen(
+            // 背景透明：毛玻璃背板由 SettingsDrawer 画，设置条目浮在上面。
+            // 设置改成「第四屏」时抽屉里不再放第二份设置界面 —— 两份同时组合会
+            // 各记一套二级页状态，切回来时停在奇怪的页上。
+            if (settingsPlacement == GalleryViewModel.SettingsPlacement.DRAWER) {
+                SettingsScreen(
                 viewModel = viewModel,
                 isRound = isRound,
                 crownEvents = if (settingsOpen) crownEvents else emptyFlow(),
@@ -883,7 +971,8 @@ private fun AppNavigation(
                     showDrawerGuide = true
                 },
                 backTick = settingsBackTick
-            )
+                )
+            }
         }
 
         // 回收站层：打开过就常驻在相册之上（与看图退出共用同一实例，不销毁）。
@@ -895,6 +984,39 @@ private fun AppNavigation(
             val trashIsFront = current is Screen.Trash
             val trashIsBack = current !is Screen.Gallery && current !is Screen.Trash &&
                 viewerUnder is Screen.Trash
+            // ── 背板：钉在屏幕上，只做透明度渐变 ──
+            // 和设置二级页同一套：右划时背板原地淡出，下层（相册/设置）从背后透出来；
+            // 跟着手指走的是下面的界面元素。以前底色和内容画在同一层，一右划就是
+            // 一整块不透明色板平移出去，看着「硬」就是硬在这儿。
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        when {
+                            trashIsFront -> {
+                                val off = maxOf(enterOffset.value, swipeOffset.value)
+                                val p = (off / navWidthPx).coerceIn(0f, 1f)
+                                scaleX = 1f; scaleY = 1f; translationX = 0f
+                                alpha = 1f - com.watchgallery.app.ui.glassFadeOf(p)
+                            }
+                            trashIsBack -> {
+                                val t = backLayerTransform(
+                                    maxOf(enterOffset.value, swipeOffset.value), navWidthPx, underMotion
+                                )
+                                scaleX = t.scale; scaleY = t.scale
+                                translationX = t.translationX; alpha = t.alpha
+                            }
+                            else -> {
+                                translationX = navWidthPx * 2f; alpha = 0f
+                                scaleX = 1f; scaleY = 1f
+                            }
+                        }
+                    }
+            ) {
+                TrashBackdrop(blurEnabled = blurBackdrop)
+            }
+
+            // ── 内容：跟手右移 + 淡出 ──
             Box(
                 Modifier
                     .fillMaxSize()
@@ -909,12 +1031,14 @@ private fun AppNavigation(
                                 scaleX = 1f; scaleY = 1f
                             }
                             trashIsBack -> {
-                                val t = backLayerTransform(maxOf(enterOffset.value, swipeOffset.value), navWidthPx)
+                                val t = backLayerTransform(
+                                    maxOf(enterOffset.value, swipeOffset.value), navWidthPx, underMotion
+                                )
                                 scaleX = t.scale; scaleY = t.scale
                                 translationX = t.translationX; alpha = t.alpha
                             }
                             else -> {
-                                translationX = navWidthPx * 2f; alpha = 1f
+                                translationX = navWidthPx * 2f; alpha = 0f
                                 scaleX = 1f; scaleY = 1f
                             }
                         }
@@ -945,7 +1069,9 @@ private fun AppNavigation(
                     onBack = { goBack() },
                     backContent = {},
                     content = { ScreenLayer(current, interactive = true) },
-                    offsetX = swipeOffset
+                    offsetX = swipeOffset,
+                    // 常驻底层（相册 / 回收站）在容器外面，把收尾状态共享给它
+                    underMotion = underMotion
                 )
             }
         }
@@ -956,10 +1082,12 @@ private fun AppNavigation(
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 42.dp)
         )
 
-        // 首次打开的上拉引导：压在最上层（连设置抽屉一起盖住），点任意处关闭
+        // 首次打开 / 切换显示方式后的引导：压在最上层（连设置抽屉一起盖住），点任意处关闭。
+        // 文案跟着「设置放在哪儿」变：抽屉 → 上滑；第四屏 → 往左滑到底。
         com.watchgallery.app.ui.DrawerGuideOverlay(
             visible = showDrawerGuide,
             isRound = isRound,
+            horizontal = settingsPlacement == GalleryViewModel.SettingsPlacement.PAGE,
             onDismiss = { showDrawerGuide = false }
         )
     }
@@ -988,23 +1116,32 @@ private sealed class Screen {
     data object Privacy : Screen()
 }
 
-/** 右划返回时「返回底层」的跟手变换：从缩小/左偏/变暗平滑放大回正 */
+/** 右划返回时「返回底层」的跟手变换：从缩小 / 左偏 / 变暗平滑放大回正 */
 private data class LayerTransform(val scale: Float, val translationX: Float, val alpha: Float)
 
-private fun backLayerTransform(offsetX: Float, widthPx: Float): LayerTransform {
+private fun backLayerTransform(
+    offsetX: Float,
+    widthPx: Float,
+    motion: com.watchgallery.app.ui.UnderMotion? = null
+): LayerTransform {
     val progress = (offsetX / widthPx).coerceIn(0f, 1f)
-    val eased = 1f - (1f - progress) * (1f - progress)
+    // 与 SwipeBackContainer 共用同一条曲线：跟手阶段只归位 60%，
+    // 剩下四成留给「松手之后上层退出去」那一程，看起来是被揭开而不是手一停就齐了。
+    // 松手之后由 UnderMotion 接管：平稳减速贴住，或者冲过去弹两下再收住。
+    val eased = if (motion?.own == true) motion.eased
+    else com.watchgallery.app.ui.underEaseOf(progress)
     return LayerTransform(
-        scale = 0.90f + 0.10f * eased,
-        translationX = -widthPx * 0.05f * (1f - eased),
-        alpha = 0.65f + 0.35f * eased
+        scale = com.watchgallery.app.ui.underScaleOf(eased),
+        translationX = -widthPx * 0.10f * (1f - eased),
+        // 纯 reveal：起手 0（被上层盖着），露出来那一小段迅速变实。
+        alpha = com.watchgallery.app.ui.underRevealOf(progress)
     )
 }
 
 /** 右划返回时「当前浮层」的透明度：跟手右移由 graphicsLayer 直接写 translationX */
 private fun frontLayerAlpha(offsetX: Float, widthPx: Float): Float {
     val progress = (offsetX / widthPx).coerceIn(0f, 1f)
-    return 1f - 0.38f * progress
+    return 1f - com.watchgallery.app.ui.frontFadeOf(progress)
 }
 
 /** 进程级标记：本次进程是否已做过冷启动更新检测（进程重启才重置） */

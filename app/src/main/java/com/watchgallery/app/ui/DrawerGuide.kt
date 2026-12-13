@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,29 +38,42 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * 首次打开时的「从底部上滑打开设置」引导。
+ * 首次打开时「设置在哪里」的引导。
  *
- * 方式：整屏压暗 + 底部悬浮的箭头/文字，箭头做循环上浮动画表示「往上滑」。
+ * 方式：整屏压暗 + 底部悬浮的箭头/文字，箭头做循环动画示意操作方向。
  * 点任意处关闭；打开设置抽屉时也会自动收起（由调用方把 visible 置 false）。
  *
  * @param isRound 圆屏底部弧边会切掉内容，底部留白要更大一些。
+ * @param horizontal true = 设置做成了「视频右边第四屏」，箭头往右飘（左滑翻页）；
+ *                   false = 设置是底部抽屉，箭头往上飘（上滑）。
  */
 @Composable
 fun DrawerGuideOverlay(
     visible: Boolean,
     isRound: Boolean,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    horizontal: Boolean = false
 ) {
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(260)),
         exit = fadeOut(tween(200))
     ) {
-        // 循环上浮：箭头从下往上轻轻飘一下再回落，模拟「上滑」动作
+        // 循环浮动：箭头轻轻飘一下再回落，模拟「滑」的动作。
+        // 抽屉模式往上飘（上滑），第四屏模式往右飘（左滑翻到视频右边）。
         val transition = rememberInfiniteTransition(label = "drawer_guide")
+        val floatX by transition.animateFloat(
+            initialValue = if (horizontal) -10f else 0f,
+            targetValue = if (horizontal) 14f else 0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1000, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "arrow_float_x"
+        )
         val floatY by transition.animateFloat(
-            initialValue = 8f,
-            targetValue = -14f,
+            initialValue = if (horizontal) 0f else 8f,
+            targetValue = if (horizontal) 0f else -14f,
             animationSpec = infiniteRepeatable(
                 animation = tween(1000, easing = FastOutSlowInEasing),
                 repeatMode = RepeatMode.Reverse
@@ -90,28 +104,34 @@ fun DrawerGuideOverlay(
             contentAlignment = Alignment.BottomCenter
         ) {
             Column(
-                modifier = Modifier.padding(bottom = if (isRound) 64.dp else 44.dp),
+                modifier = Modifier.padding(
+                    start = 18.dp, end = 18.dp,
+                    bottom = if (isRound) 64.dp else 44.dp
+                ),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Filled.KeyboardArrowUp,
+                    imageVector = if (horizontal) Icons.Filled.KeyboardArrowRight
+                    else Icons.Filled.KeyboardArrowUp,
                     contentDescription = null,
                     tint = Color.White.copy(alpha = arrowAlpha),
                     modifier = Modifier
                         .size(38.dp)
-                        .offset(y = floatY.dp)
+                        .offset(x = floatX.dp, y = floatY.dp)
                 )
                 Text(
-                    text = "上滑打开设置",
+                    text = if (horizontal) "设置就在视频右边" else "上滑打开设置",
                     color = Color.White,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "从屏幕底部向上滑",
+                    text = if (horizontal) "从视频屏继续往左滑，第四屏就是设置"
+                    else "从屏幕底部向上滑",
                     color = Color.White.copy(alpha = 0.7f),
-                    fontSize = 11.sp
+                    fontSize = 11.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
                 )
                 Spacer(Modifier.height(2.dp))
             }

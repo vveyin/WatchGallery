@@ -14,6 +14,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -53,6 +54,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -73,6 +75,7 @@ import com.watchgallery.app.util.CrashLogger
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -117,9 +120,49 @@ fun SettingsScreen(
     // 初值是 NaN 而不是 0f —— 0f 会被算成「二级页完全打开」，一级菜单整页缩到
     // 0.90 倍并左移 5% 屏宽，设置条看着既不居中也没有居中放大。
     // 首帧宽度未知，先给 NaN，等 BoxWithConstraints 量出宽度再 snapTo(widthPx)。
-    val offsetX = remember { Animatable(Float.NaN) }
+    val offsetX = remember { SwipeProgress(Float.NaN) }
+    // 松手之后「一级菜单」自己的那一段收尾（长尾减速 / 弹两下）。
+    // 与大图页（SwipeBackContainer）同一套：甩得越快弹得越明显。
+    val underMotion = remember { UnderMotion() }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    // ── 二级页的毛玻璃：糊「设置自己」这张，不是相册 ──
+    // 第四屏模式下设置是普通一页（纯色底），它下面没有相册可透；
+    // 二级页是浮层，底图用「一级菜单自己」拍下来糊掉 —— 层次对，也看不出接缝。
+    // 抓图时机照旧：界面静止 + 手指没按着 + 满 100ms，拍到的才是干净的一屏。
+    val config = LocalConfiguration.current
+    val screenHpx = with(density) { config.screenHeightDp.dp.toPx() }
+    val hostView = LocalView.current
+    val hostWindow = remember(hostView) { hostView.context.findHostActivity()?.window }
+    var touchActive by remember { mutableStateOf(false) }
+
+    LaunchedEffect(hostWindow, subPage) {
+        if (hostWindow == null || subPage != SubPage.Main) return@LaunchedEffect
+        snapshotFlow { mainListState.isScrollInProgress to touchActive }
+            .distinctUntilChanged()
+            .collect { (scrolling, touch) ->
+                if (scrolling || touch) return@collect
+                // 静止且没有触摸：再等 100ms 确认不是「刚划完还没抬手」
+                delay(100)
+                if (mainListState.isScrollInProgress || touchActive) return@collect
+                if (subPage != SubPage.Main) return@collect
+                BlurBackdrop.capture(hostWindow, BlurBackdrop.Channel.SETTINGS)
+            }
+    }
+
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            // 只观察不消费：判断「手指是否按在屏幕上」（抓图时机）
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val e = awaitPointerEvent(PointerEventPass.Initial)
+                        val pressed = e.changes.any { it.pressed }
+                        if (pressed != touchActive) touchActive = pressed
+                    }
+                }
+            }
+    ) {
         val widthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
 
         LaunchedEffect(widthPx) {
@@ -131,7 +174,8 @@ fun SettingsScreen(
         var lastBackTick by remember { mutableIntStateOf(backTick) }
         LaunchedEffect(backTick) {
             if (backTick > lastBackTick && subPage != SubPage.Main) {
-                offsetX.animateTo(widthPx, tween(170, easing = FastOutSlowInEasing))
+                // 点返回 / 系统返回没有甩动速度：走长尾减速（不弹），和相册里一致
+                offsetX.animateTo(widthPx, tween(240, easing = PAGE_EASE))
                 subPage = SubPage.Main
             }
             lastBackTick = backTick
@@ -140,8 +184,11 @@ fun SettingsScreen(
         // 打开二级页：从右侧滑入（一级菜单同步从后面退开）
         LaunchedEffect(subPage) {
             if (subPage != SubPage.Main) {
+                // 上一趟手势留下的收尾状态要清掉，否则一级菜单一上来就是「已归位」
+                underMotion.reset()
                 offsetX.snapTo(widthPx)
-                offsetX.animateTo(0f, tween(260, easing = FastOutSlowInEasing))
+                // 入场与相册入栈同一条曲线：起步快、末段贴住
+                offsetX.animateTo(0f, tween(380, easing = PAGE_EASE))
             }
         }
 
@@ -154,12 +201,16 @@ fun SettingsScreen(
                 .graphicsLayer {
                     val raw = if (offsetX.value.isFinite()) offsetX.value else widthPx
                     val progress = (raw / widthPx).coerceIn(0f, 1f)
-                    val eased = 1f - (1f - progress) * (1f - progress)
-                    val s = 0.90f + 0.10f * eased
+                    // 与相册右划返回同一套曲线：一级菜单从 0.86 倍 + 左偏归位。
+                    // 松手之后由 UnderMotion 接管：平稳减速贴住，或者冲过去弹两下再收住。
+                    val eased = if (underMotion.own) underMotion.eased else underEaseOf(progress)
+                    val s = underScaleOf(eased)
                     scaleX = s
                     scaleY = s
-                    translationX = -widthPx * 0.05f * (1f - eased)
-                    alpha = if (subPage == SubPage.Main) 1f else progress
+                    translationX = -widthPx * 0.10f * (1f - eased)
+                    // 纯 reveal：起手是 0（被二级页盖着），露出来的那一小段迅速变实。
+                    // 以前从 0.65 起步，一级菜单一直「半透明挂着」，揭开时像被挪开而不是浮上来。
+                    alpha = if (subPage == SubPage.Main) 1f else underRevealOf(progress)
                 }
         ) {
             SettingsMain(
@@ -170,6 +221,7 @@ fun SettingsScreen(
                 onOpenTrash = onOpenTrash,
                 onOpenCrown = { subPage = SubPage.Crown },
                 onOpenTheme = { subPage = SubPage.Theme },
+                onOpenPlacement = { subPage = SubPage.Placement },
                 onOpenSort = { subPage = SubPage.Sort },
                 onOpenGrid = { subPage = SubPage.Grid },
                 onOpenCollection = { subPage = SubPage.Collection },
@@ -182,66 +234,51 @@ fun SettingsScreen(
             )
         }
 
-        // ── 顶层：二级页 ──
+        // ── 二级页的毛玻璃背板：**钉在屏幕上**，只做透明度渐变 ──
+        // 和 0o0next 同一套分层：背板原地淡出，跟手右移的是下面那层界面元素。
+        // 以前背板画在内容盒子里，右划时整块玻璃跟着手指平移 —— 观感就是
+        // 「背景被一起拖走」，而不是「底层透出来」。
         if (subPage != SubPage.Main) {
             Box(
                 Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        translationX = if (offsetX.value.isFinite()) offsetX.value else 0f
                         val raw = if (offsetX.value.isFinite()) offsetX.value else 0f
                         val progress = (raw / widthPx).coerceIn(0f, 1f)
-                        alpha = 1f - 0.38f * progress
+                        translationX = 0f
+                        alpha = 1f - glassFadeOf(progress)
                     }
-                    .pointerInput(subPage) {
-                        val edge = 26.dp.toPx()
-                        val slop = 8.dp.toPx()
-                        val threshold = 72.dp.toPx()
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            if (down.position.x > edge) return@awaitEachGesture
-                            // 不在这里 consume：边缘 26dp 也可能压在按钮上，先让按钮照常响应，
-                            // 等真的判定成「横向右划」再逐帧消费，按钮的点击自然被取消。
-                            var totalDx = 0f
-                            var totalDy = 0f
-                            var decided = false
-                            var abandoned = false
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                if (event.changes.all { !it.pressed }) break
-                                val change = event.changes.first()
-                                totalDx += change.position.x - change.previousPosition.x
-                                totalDy += change.position.y - change.previousPosition.y
-                                if (!decided && !abandoned) {
-                                    if (abs(totalDx) > slop || abs(totalDy) > slop) {
-                                        if (totalDx > 0f && abs(totalDx) > abs(totalDy) * 1.2f) {
-                                            decided = true
-                                        } else {
-                                            abandoned = true
-                                        }
-                                    }
-                                }
-                                if (decided) {
-                                    change.consume()
-                                    // 手势回调处在受限挂起作用域里，Animatable 只能投递到普通协程执行
-                                    scope.launch { offsetX.snapTo(totalDx.coerceAtLeast(0f)) }
-                                } else if (abandoned) {
-                                    break
-                                }
-                            }
-                            if (decided && totalDx > threshold) {
-                                // 先跟手滑完整屏，再切回一级菜单，不会「划过去突然消失」
-                                scope.launch {
-                                    offsetX.animateTo(widthPx, tween(170, easing = FastOutSlowInEasing))
-                                    subPage = SubPage.Main
-                                }
-                            } else if (decided) {
-                                scope.launch {
-                                    offsetX.animateTo(0f, tween(200, easing = FastOutSlowInEasing))
-                                }
-                            }
-                        }
+            ) {
+                // 糊的是一级菜单那张（SETTINGS 通道）；设置还没被拍过时拿相册那张顶着
+                BlurBand(
+                    heightPx = { screenHpx },
+                    dim = 0.45f,
+                    image = BlurBackdrop.imageOf(BlurBackdrop.Channel.SETTINGS)
+                        ?: BlurBackdrop.imageOf(BlurBackdrop.Channel.GALLERY),
+                    channel = BlurBackdrop.Channel.SETTINGS
+                )
+            }
+        }
+
+        // ── 顶层：二级页的界面元素，跟手右移 + 淡出 ──
+        if (subPage != SubPage.Main) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val raw = if (offsetX.value.isFinite()) offsetX.value else 0f
+                        val progress = (raw / widthPx).coerceIn(0f, 1f)
+                        // 反悔弹回时进度会冲过 0，夹一下别把右边露成黑边
+                        translationX = raw.coerceAtLeast(-widthPx * 0.06f)
+                        alpha = 1f - frontFadeOf(progress)
                     }
+                    // 与大图页**同一份实现**（饱和跟手 + 带手指速度的弹簧甩出 +
+                    // 临界阻尼的减速归位），不再另写一套。
+                    .swipeBackGesture(
+                        offsetX = offsetX,
+                        onBack = { subPage = SubPage.Main },
+                        underMotion = underMotion
+                    )
             ) {
                 when (subPage) {
                     SubPage.Crown -> CrownSettings(
@@ -250,6 +287,10 @@ fun SettingsScreen(
                         onPrefsChanged = onCrownPrefsChanged
                     )
                     SubPage.Theme -> ThemeSettings(
+                        viewModel = viewModel,
+                        crownEvents = crownEvents
+                    )
+                    SubPage.Placement -> PlacementSettings(
                         viewModel = viewModel,
                         crownEvents = crownEvents
                     )
@@ -293,6 +334,7 @@ private sealed class SubPage {
     data object Main : SubPage()
     data object Crown : SubPage()
     data object Theme : SubPage()
+    data object Placement : SubPage()
     data object Sort : SubPage()
     data object Grid : SubPage()
     data object Collection : SubPage()
@@ -313,6 +355,7 @@ private fun SettingsMain(
     onOpenTrash: () -> Unit,
     onOpenCrown: () -> Unit,
     onOpenTheme: () -> Unit,
+    onOpenPlacement: () -> Unit,
     onOpenSort: () -> Unit,
     onOpenGrid: () -> Unit,
     onOpenCollection: () -> Unit,
@@ -330,6 +373,7 @@ private fun SettingsMain(
     val gridColumns by viewModel.gridColumns.collectAsState()
     val collectionMode by viewModel.collectionMode.collectAsState()
     val showPhotoNames by viewModel.showPhotoNames.collectAsState()
+    val settingsPlacement by viewModel.settingsPlacement.collectAsState()
     val showZoomButtons by viewModel.showZoomButtons.collectAsState()
     val crownVolume by viewModel.crownVolume.collectAsState()
     val blurBackdrop by viewModel.blurBackdrop.collectAsState()
@@ -553,6 +597,18 @@ private fun SettingsMain(
                 subtitle = if (themeMode == ThemeMode.LIGHT) "白天" else "夜间",
                 onClick = onOpenTheme,
                 itemKey = "row_theme"
+            )
+        }
+        item(key = "row_placement") {
+            SettingButton(
+                icon = Icons.Filled.Settings,
+                title = "显示方式",
+                subtitle = when (settingsPlacement) {
+                    GalleryViewModel.SettingsPlacement.DRAWER -> "屏幕底部抽屉 · 底部上滑打开"
+                    GalleryViewModel.SettingsPlacement.PAGE -> "视频右边第四屏 · 一直左滑到底"
+                },
+                onClick = onOpenPlacement,
+                itemKey = "row_placement"
             )
         }
         item(key = "row_mode") {
@@ -966,6 +1022,78 @@ private fun ThemeSettings(
                         modifier = Modifier.fillMaxWidth().height(44.dp).settingItem(mk)
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * 显示方式二级页：设置到底放在哪儿。
+ *
+ *  - 屏幕底部抽屉：老样子，从屏幕底边上滑拉开一扇抽屉；
+ *  - 视频右边第四屏：设置变成相册的第四屏，一直往左滑到底就能看到。
+ *
+ * 两种是**同一份设置界面**，只是容器不同，所以点一下立刻生效、不用重启。
+ */
+@Composable
+private fun PlacementSettings(
+    viewModel: GalleryViewModel,
+    crownEvents: Flow<Float>
+) {
+    val placement by viewModel.settingsPlacement.collectAsState()
+    ScalingScrollColumn(crownEvents = crownEvents) {
+        item(key = "plc_title") {
+            Box(
+                Modifier.fillMaxWidth().height(28.dp).settingItem("plc_title", scale = false),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "显示方式", style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+            }
+        }
+        item(key = "plc_desc") {
+            Box(Modifier.fillMaxWidth().settingItem("plc_desc", scale = false)) {
+                Text(
+                    "设置可以放在屏幕底部的抽屉里，也可以做成视频右边再翻一屏。\n" +
+                            "两种是同一份设置，点一下立刻生效。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        listOf(
+            GalleryViewModel.SettingsPlacement.DRAWER to "屏幕底部抽屉",
+            GalleryViewModel.SettingsPlacement.PAGE to "视频右边第四屏"
+        ).forEach { (p, label) ->
+            val mk = "plc_${p.name}"
+            item(key = mk) {
+                Box(Modifier.fillMaxWidth().height(56.dp), contentAlignment = Alignment.Center) {
+                    OptionButton(
+                        selected = placement == p,
+                        label = label,
+                        onClick = { viewModel.setSettingsPlacement(p) },
+                        modifier = Modifier.fillMaxWidth().height(44.dp).settingItem(mk)
+                    )
+                }
+            }
+        }
+
+        item(key = "plc_note") {
+            Box(Modifier.fillMaxWidth().settingItem("plc_note", scale = false)) {
+                Text(
+                    if (placement == GalleryViewModel.SettingsPlacement.DRAWER)
+                        "当前：底部上滑打开设置（从屏幕底边往上拖）"
+                    else "当前：从视频屏继续往左滑，第四屏就是设置",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
     }

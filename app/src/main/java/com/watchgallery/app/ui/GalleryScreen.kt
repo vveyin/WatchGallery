@@ -13,7 +13,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -71,6 +75,9 @@ import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -85,6 +92,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.ActivityCompat
@@ -106,6 +114,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -171,12 +180,21 @@ fun GalleryScreen(
      * 盖着时不演列数动画，等抽屉真正离开屏幕再演 —— 否则动画会在抽屉背后演完，
      * 露出来时已经是最终列数，看起来就是瞬间跳变。
      */
-    settingsOpen: Boolean = false
+    settingsOpen: Boolean = false,
+    /**
+     * 「设置」作为视频右边第四屏时这里渲染真正的设置界面（由 MainActivity 传入）。
+     * 参数是这一屏专属的表冠事件流：只有翻到第四屏、且没有浮层时才给。
+     */
+    settingsPage: @Composable (Flow<Float>) -> Unit = {},
+    /** 设置第四屏是否停在一级菜单：进了二级页就关掉横向翻页，免得翻到视频屏 */
+    settingsPageAtRoot: Boolean = true
 ) {
     val context = LocalContext.current
     // 多选「加入图集」浮层要自己抓一帧当毛玻璃底，需要 window
     val view = LocalView.current
     val window = remember(view) { view.context.findHostActivity()?.window }
+    // 手指此刻是否按在屏幕上：抓毛玻璃底图要等「没人碰屏幕」时才干净
+    var touchActive by remember { mutableStateOf(false) }
     val photos by viewModel.photos.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
     val report by viewModel.scanReport.collectAsState()
@@ -226,7 +244,7 @@ fun GalleryScreen(
     }
     // 图集首页 / 详情之间的横向进度（0 = 详情不在；屏宽 = 详情完全铺满）。
     // 首页始终在组合里，靠这条进度做「跟手缩小、变暗」，进出详情都不重建首页。
-    val collectionSwipe = remember { Animatable(0f) }
+    val collectionSwipe = remember { SwipeProgress(0f) }
     val collectionSwipeScope = rememberCoroutineScope()
     // 入场动画是否已把进度摆到右缘外。没摆好之前，首页不能按进度做缩放 ——
     // 那一刻进度还是 0，会算成「详情已完全铺满」，首页直接瞬移到 0.90/半透明的终态，
@@ -235,12 +253,28 @@ fun GalleryScreen(
     if (!collectionDetail) collectionEntered = false
 
     // 三屏：0 = 图集，1 = 图片，2 = 视频。共同展示开启时只有前两屏（图片里已含视频）。
+    // 「显示方式 = 视频右边第四屏」时再补一屏设置：3 = 设置。
     // 初始停在「主页设置」选的那一屏：选图集就从图集开始，选图片列表就从图片开始。
-    val pageCount = if (mixedMedia) 2 else 3
+    val settingsPlacement by viewModel.settingsPlacement.collectAsState()
+    val settingsAsPage = settingsPlacement == GalleryViewModel.SettingsPlacement.PAGE
+    // 设置页的页码：普通是第四屏（3）；图片视频合并展示时没有视频屏，它顶到第三屏（2）
+    val settingsPageIndex = viewModel.settingsPageIndex
+    val pageCount = when {
+        mixedMedia -> if (settingsAsPage) 3 else 2
+        settingsAsPage -> 4
+        else -> 3
+    }
     val pagerState = rememberPagerState(
-        initialPage = viewModel.startPage,
+        initialPage = viewModel.startPage.coerceAtMost(pageCount - 1),
         pageCount = { pageCount }
     )
+    // 屏数变少（比如从「第四屏」切回「底部抽屉」）时，当前页可能越界：
+    // 立刻收回到最后一屏，别停在已经不存在的设置页上。
+    LaunchedEffect(pageCount) {
+        if (pagerState.currentPage > pageCount - 1) {
+            pagerState.animateScrollToPage(pageCount - 1)
+        }
+    }
     // 索引条与 pager 双向同步：pager 滑动 → 写回 ViewModel（供底部索引条读），
     // ViewModel 被外部改（如开关切换）→ 让 pager 跟到对应页。
     LaunchedEffect(pagerState.currentPage) {
@@ -256,6 +290,38 @@ fun GalleryScreen(
         if (pagerState.currentPage != vmPage && vmPage < pageCount) {
             pagerState.animateScrollToPage(vmPage)
         }
+    }
+
+    // ── 毛玻璃底图：只有「界面静止 + 手指没按着屏幕 + 满 100ms」才抓 ──
+    // 抓图的本质是给窗口拍一张照：正在滑、正在缩放、手指还压着，拍下来都是半帧脏画面。
+    // 所以等三种条件同时满足再等 100ms —— 既躲开动画尾帧，也躲开「刚抬手还有惯性」。
+    // 停在设置页本身绝不抓：那拍下来就是把设置自己糊成背景，越刷越黑。
+    LaunchedEffect(blurEnabled, window, settingsAsPage, settingsPageIndex) {
+        if (!blurEnabled || window == null) return@LaunchedEffect
+        snapshotFlow {
+            Triple(pagerState.isScrollInProgress, touchActive, pagerState.settledPage)
+        }
+            .distinctUntilChanged()
+            .collect { (scrolling, touch, page) ->
+                if (page == settingsPageIndex) {
+                    // 设置页在画面上：关掉抓图门，别的路径（改排序、换主题触发的刷新）
+                    // 也不会把设置拍成底图。
+                    if (settingsAsPage) {
+                        BlurBackdrop.setCovered(true, BlurBackdrop.Channel.GALLERY)
+                    }
+                    return@collect
+                }
+                if (scrolling || touch) return@collect
+                // 静止且没有触摸：再守 100ms，确认不是「刚划完还没抬手」
+                delay(100)
+                if (pagerState.isScrollInProgress || touchActive) return@collect
+                if (pagerState.settledPage == settingsPageIndex) return@collect
+                if (viewModel.currentPage.value == settingsPageIndex) return@collect
+                if (settingsAsPage) {
+                    BlurBackdrop.setCovered(false, BlurBackdrop.Channel.GALLERY)
+                }
+                BlurBackdrop.capture(window, BlurBackdrop.Channel.GALLERY)
+            }
     }
 
     // 图集页的表冠归属：同一串表冠事件不能既滚抽屉又滚照片网格。
@@ -390,6 +456,16 @@ fun GalleryScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            // 只观察、不消费：用来判断「此刻手指是否按在屏幕上」（毛玻璃抓图时机）
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val e = awaitPointerEvent(PointerEventPass.Initial)
+                        val pressed = e.changes.any { it.pressed }
+                        if (pressed != touchActive) touchActive = pressed
+                    }
+                }
+            }
     ) {
         when {
             !permissionGranted -> PermissionOverlay(
@@ -512,7 +588,10 @@ fun GalleryScreen(
                             onCancelSelection = { viewModel.exitSelectionMode() },
                             onDeleteSelected = { viewModel.deleteSelected() },
                             sortMode = sortMode,
-                            videoThumb = videoThumbProvider
+                            videoThumb = videoThumbProvider,
+                            // 列表已在顶部时继续下拉 → 重新扫描媒体库
+                            onRefresh = { viewModel.refresh() },
+                            refreshing = isLoading
                         )
                     }
                 }
@@ -624,7 +703,10 @@ fun GalleryScreen(
                             onCancelSelection = { viewModel.exitSelectionMode() },
                             onDeleteSelected = { viewModel.deleteSelected() },
                             sortMode = PhotoSortMode.NONE,
-                            videoThumb = videoThumbProvider
+                            videoThumb = videoThumbProvider,
+                            // 视频列表同样支持顶部下拉重新扫描
+                            onRefresh = { viewModel.refresh() },
+                            refreshing = isLoading
                         )
                     }
                 }
@@ -807,13 +889,23 @@ fun GalleryScreen(
                 // 滑过去时列表结构、缩略图请求都已就绪，不会滑到一半才开始建树。
                 HorizontalPager(
                     state = pagerState,
-                    userScrollEnabled = !selectionMode && !collectionSelectionMode && !collectionDetail,
+                    userScrollEnabled = !selectionMode && !collectionSelectionMode && !collectionDetail &&
+                        // 设置第四屏进了二级页（主题 / 每排照片…）：横向翻页先停掉，
+                        // 那一屏的交互是「右划返回上一级」，不是「翻到隔壁视频」
+                        !(settingsAsPage && pagerState.currentPage == settingsPageIndex &&
+                            !settingsPageAtRoot),
                     beyondBoundsPageCount = 1
                 ) { page ->
                     Box(Modifier.fillMaxSize()) {
                         when (page) {
                             viewModel.PAGE_COLLECTIONS -> collectionPage()
                             viewModel.PAGE_IMAGES -> imagePage()
+                            settingsPageIndex -> settingsPage(
+                                // 表冠只给「当前就是这一屏」的时候：pager 会预先组合邻页，
+                                // 不加这个门，转一下表冠会把设置列表和视频列表一起滚。
+                                if (pagerState.currentPage == settingsPageIndex) crownEvents
+                                else emptyFlow()
+                            )
                             else -> videoPage()
                         }
                     }
@@ -1297,6 +1389,69 @@ private suspend fun AwaitPointerEventScope.runSelectionDrag(
 }
 
 /** 图片列表的一行：要么是跨整行的日期标题，要么是一张照片 */
+/**
+ * 顶部下拉刷新的提示胶囊：一颗转圈箭头 + 一行小字。
+ *
+ * 进度用 lambda 传进来、只在绘制阶段读，所以拉动过程中只重绘这一小块，
+ * 不会让整个照片网格每帧重组（列表里几十个格子，重组一次很贵）。
+ * 文案只在跨过阈值时变一次，用 derivedStateOf 包住。
+ */
+@Composable
+private fun PullRefreshHint(
+    pull: () -> Float,
+    thresholdPx: Float,
+    refreshing: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val spin = rememberInfiniteTransition(label = "pull_refresh_spin").animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(850, easing = androidx.compose.animation.core.LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "spin"
+    )
+    val label = remember(thresholdPx) {
+        derivedStateOf {
+            when {
+                refreshing -> "正在扫描"
+                pull() >= thresholdPx -> "松手刷新"
+                else -> "下拉刷新"
+            }
+        }
+    }
+    Row(
+        modifier = modifier
+            .graphicsLayer {
+                val p = (pull() / thresholdPx).coerceIn(0f, 1f)
+                alpha = if (refreshing) 1f else p
+                // 没拉出来时躲在上面一点，拉的过程里滑到位
+                translationY = -(1f - p) * 24.dp.toPx()
+            }
+            .clip(RoundedCornerShape(50))
+            .background(Color.Black.copy(alpha = 0.62f))
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            Icons.Filled.Refresh,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier
+                .size(14.dp)
+                .graphicsLayer { rotationZ = if (refreshing) spin.value else 0f }
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(
+            text = label.value,
+            color = Color.White,
+            fontSize = 10.sp,
+            maxLines = 1
+        )
+    }
+}
+
 private sealed class PhotoRow {
     data class Header(val label: String, val key: String) : PhotoRow()
     data class Photo(val photo: com.watchgallery.app.data.Photo) : PhotoRow()
@@ -1518,7 +1673,11 @@ internal fun ScalingPhotoList(
     /** 列表顶部标题（跨整行）。null 不显示。图集 / 文件夹详情不传。 */
     title: String? = null,
     /** 被设置抽屉盖住：列数变化先记住旧值，等抽屉收起再动画，避免动画在背后演完 */
-    columnsObscured: Boolean = false
+    columnsObscured: Boolean = false,
+    /** 顶部下拉刷新：非 null 才启用。列表已在顶部再往下拉过阈值，松手就调用它重新扫描。 */
+    onRefresh: (() -> Unit)? = null,
+    /** 是否正在扫描：转圈提示停在高位，扫完自动收回去 */
+    refreshing: Boolean = false
 ) {
     val gridState = rememberLazyGridState()
     val density = LocalDensity.current
@@ -1526,6 +1685,58 @@ internal fun ScalingPhotoList(
     val screenWidthPx = with(density) { LocalConfiguration.current.screenWidthDp.dp.toPx() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    // ── 顶部下拉刷新 ──
+    // 列表已经在顶部时，继续往下拉的这段位移不再交给网格（它没得滚），而是变成
+    // 「下拉距离」：顶部浮出一个小胶囊提示，拉过阈值松手就重新扫描媒体库。
+    var pullPx by remember { mutableFloatStateOf(0f) }
+    val pullMaxPx = with(density) { 64.dp.toPx() }
+    val pullThresholdPx = with(density) { 46.dp.toPx() }
+    val refreshConnection = remember(gridState, onRefresh) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                // 手指往下拉（available.y > 0）且列表已到顶 → 全部用来拉刷新提示
+                if (onRefresh != null && available.y > 0f && !gridState.canScrollBackward) {
+                    pullPx = (pullPx + available.y * 0.55f).coerceIn(0f, pullMaxPx)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (onRefresh == null || pullPx <= 0f) return Velocity.Zero
+                if (pullPx >= pullThresholdPx) {
+                    onRefresh()
+                    // 停在略高于阈值的位置等扫描结束；refreshing 变 false 后由下面的
+                    // LaunchedEffect 收回去 —— 中途收回去会像「刷新被打断了」。
+                    animate(
+                        pullPx, pullThresholdPx * 0.75f,
+                        animationSpec = spring(dampingRatio = 1f, stiffness = 900f)
+                    ) { v, _ -> pullPx = v }
+                } else {
+                    // 没拉够：带一点回弹掉回去
+                    animate(
+                        pullPx, 0f,
+                        animationSpec = spring(dampingRatio = 0.55f, stiffness = 700f)
+                    ) { v, _ -> pullPx = v }
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+    // 扫描结束：提示自动收回
+    LaunchedEffect(refreshing) {
+        if (!refreshing && pullPx > 0f) {
+            animate(
+                pullPx, 0f,
+                animationSpec = spring(dampingRatio = 0.8f, stiffness = 600f)
+            ) { v, _ -> pullPx = v }
+        }
+    }
 
     // ── 双指捏合改列数 ──────────────────────────────────────────────
     // displayColumns 是「视觉列数」（可带小数）。网格的列宽 = 屏宽 / displayColumns，
@@ -1723,6 +1934,8 @@ internal fun ScalingPhotoList(
             state = gridState,
             columns = GridCells.Fixed(layoutColumns),
             modifier = Modifier.width(gridWidth).height(boxHeight)
+                // 下拉刷新：挂在网格外层，列表到顶后再往下拉的那段位移由它接管
+                .nestedScroll(refreshConnection)
                 // 双指捏合改列数：单指完全放行给网格滚动/点击；一旦识别双指就接管并 consume，
                 // 阻止滚动。捏合中只改 displayColumns（真实布局宽度随之变），松手吸附到整数列。
                 .pointerPinchColumns(
@@ -2010,6 +2223,19 @@ internal fun ScalingPhotoList(
             }
         }
         } // CompositionLocalProvider(LocalOverscrollConfiguration provides null)
+
+        // 顶部下拉刷新的提示胶囊：跟着下拉距离从上方浮出。
+        // 放在网格之上、多选手势层之下；列表到顶才会被拉出来。
+        if (onRefresh != null) {
+            PullRefreshHint(
+                pull = { pullPx },
+                thresholdPx = pullThresholdPx,
+                refreshing = refreshing,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = (topPad - 30.dp).coerceAtLeast(4.dp))
+            )
+        }
 
         // 多选模式下的手势层（手机厂商相册逻辑：按方向区分意图，判定一次即锁定）：
         //  - 横向滑动（|dx| > |dy|，45° 为分界）= 快捷多选：起点到当前位置的矩形覆盖到的照片全部选中；

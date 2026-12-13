@@ -314,6 +314,51 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     val PAGE_COLLECTIONS = 0
     val PAGE_IMAGES = 1
     val PAGE_VIDEOS = 2
+    /** 第四屏：设置。只有「显示方式 = 视频右边第四屏」时才有这一页 */
+    val PAGE_SETTINGS = 3
+
+    /**
+     * 设置的显示方式：
+     *  - [DRAWER] 屏幕底部上滑的抽屉（旧版行为）；
+     *  - [PAGE]   视频列表右边再翻一屏（默认）。
+     * 两者是同一份设置界面（[com.watchgallery.app.ui.SettingsScreen]），只是容器不同。
+     */
+    enum class SettingsPlacement { DRAWER, PAGE }
+
+    private val _settingsPlacement = MutableStateFlow(
+        if (prefs.getString("settings_placement", "page") == "drawer")
+            SettingsPlacement.DRAWER else SettingsPlacement.PAGE
+    )
+    val settingsPlacement: StateFlow<SettingsPlacement> = _settingsPlacement
+
+    fun setSettingsPlacement(placement: SettingsPlacement) {
+        if (_settingsPlacement.value == placement) return
+        _settingsPlacement.value = placement
+        prefs.edit()
+            .putString("settings_placement", if (placement == SettingsPlacement.DRAWER) "drawer" else "page")
+            .apply()
+        // 切回抽屉时第四屏就没了：停在那一屏的话先退回视频屏，避免 pager 页码越界
+        if (placement == SettingsPlacement.DRAWER && _currentPage.value > maxPageIndex) {
+            _currentPage.value = maxPageIndex
+        }
+        requestGalleryBackdropRefresh()
+    }
+
+    /**
+     * 「设置」那一屏的页码。
+     * 普通情况是第四屏（3）；「图片与视频共同展示」时没有视频屏，它就顶到第三屏（2）。
+     * 只有显示方式选了第四屏才有意义。
+     */
+    val settingsPageIndex: Int
+        get() = if (_mixedMedia.value) 2 else PAGE_SETTINGS
+
+    /** 当前配置下最后一屏的页码 */
+    private val maxPageIndex: Int
+        get() = when {
+            _settingsPlacement.value == SettingsPlacement.PAGE -> settingsPageIndex
+            _mixedMedia.value -> PAGE_IMAGES
+            else -> PAGE_VIDEOS
+        }
 
     private val _homePage = MutableStateFlow(
         if (prefs.getString("home_page", "photos") == "collections") HomePage.COLLECTIONS
@@ -344,7 +389,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     val currentPage: StateFlow<Int> = _currentPage
 
     fun setCurrentPage(page: Int) {
-        val p = page.coerceIn(PAGE_COLLECTIONS, PAGE_VIDEOS)
+        val p = page.coerceIn(PAGE_COLLECTIONS, maxPageIndex)
         if (_currentPage.value != p) _currentPage.value = p
     }
 
