@@ -111,9 +111,13 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * 最高解码档位的长边像素。缩放上限按它算：解码只到这个尺寸，再放大只是把像素拉开。
+ * 解码档位的长边像素（1/2/3 档）。第 [FULL_TIER] 档直接解原图，不设长边与面积上限：
+ * 用户要求放大不设上限 —— 放大多少都不拦，像素也用原图给足。
  */
 private const val TOP_TIER_LONG = 3600f
+
+/** 解码档位：4 = 原图全尺寸（不再按长边 / 面积压） */
+private const val FULL_TIER = 4
 
 /** 抽屉收起时，屏幕底部用于「上滑拉起抽屉」的把手区高度（与 ActionDrawer 同一常量） */
 private val HandleZone = ActionDrawerHandleZone
@@ -140,9 +144,8 @@ private const val CROWN_OWNER_PICKER = 4  // 「加入图集」二级页（抽�
  *  - 单击**不再**弹图片名（名字固定在抽屉顶部），抽屉里是 编辑 / 详细信息 / 重命名；
  *  - 底部只留一条把手，上滑拉起抽屉（两态：不显示 / 全屏）。
  *
- * 清晰度：Coil 按「原图长宽比 + 缩放档位」请求解码（长边 1400 / 2400 / 3600），
- * 放大到 3 倍以内都是原始像素，而不是像以前那样按视图大小解码、一放大就是一堆被拉开的像素。
- * 放大上限按屏幕像素现算（见 [maxZoomFor]），不再写死倍数。
+ * 清晰度：Coil 按「原图长宽比 + 缩放档位」请求解码（长边 1400 / 2400 / 3600，最高档解原图）。
+ * 放大倍率**不设上限**：想放多大放多大，最高档直接解原图不再压长边/面积，放大后是原图像素。
  */
 @Composable
 fun PhotoViewerScreen(
@@ -239,12 +242,6 @@ fun PhotoViewerScreen(
     val slopPx = with(density) { 6.dp.toPx() }
 
     /**
-     * 当前这张图的放大上限：按屏幕像素算，不写死倍数。
-     * 每次调用现算，切图 / 换屏幕尺寸后自然跟着变。
-     */
-    fun zoomCap(): Float = maxZoomFor(photos.getOrNull(index), screenWpxTop, screenHpxTop)
-
-    /**
      * 缩小下限：默认 scale=1（铺满屏幕）；圆屏上允许再缩到整图（含四角）完整落在圆内。
      * 方屏返回 1，保持原样不能更小。
      */
@@ -279,7 +276,8 @@ fun PhotoViewerScreen(
      */
     fun setScale(target: Float) {
         val lo = minZoom()
-        val s = target.coerceIn(lo, zoomCap())
+        // 放大不设上限（用户要求）：只拦缩小下限，想放多大放多大
+        val s = target.coerceAtLeast(lo)
         if (s == scale) return
         // 缩到下限：整图完整可见，居中、不平移（方屏 lo=1 时等同原来的复位到 1）
         if (s <= lo + 0.0001f) {
@@ -298,11 +296,13 @@ fun PhotoViewerScreen(
     // 用 derivedStateOf 而不是直接读 progress：后者会让整个大图页在拖动的每一帧重组
     val drawerOpen by remember { derivedStateOf { drawer.progress.floatValue > 0.5f } }
     // 缩放档位：只有跨档才重组（否则每一帧缩放都会重算 ImageRequest）
+    // 放大不再设上限后，最高档直接解原图（清不清晰都由原图像素决定）
     val zoomTier by remember {
         derivedStateOf {
             when {
-                scale > 4.5f -> 3
-                scale > 2.2f -> 2
+                scale > 4.5f -> FULL_TIER
+                scale > 2.2f -> 3
+                scale > 1.3f -> 2
                 else -> 1
             }
         }
@@ -1215,8 +1215,8 @@ private fun wrapIndex(i: Int, n: Int): Int = if (n <= 0) 0 else ((i % n) + n) % 
  *
  * 以前是把屏幕宽高各乘 3 当作方框交给 Coil，Coil 会等比塞进这个方框 ——
  * 一张 1080×8000 的长图被压成 180×1350，放大后全是糊的。
- * 现在按长边目标（1400 / 2400 / 3600）等比缩放，长图能保持 1:7 的比例解出更多细节；
- * 再用 4MP 的面积上限兜底，方形大图不会一次解出几十 MB。
+ * 1~3 档按长边目标（1400 / 2400 / 3600）等比缩放，长图能保持 1:7 的比例解出更多细节，
+ * 再用 4MP 面积上限兜底；第 [FULL_TIER] 档直接返回原图尺寸，不缩不放（放大不设上限后的最高清档）。
  */
 private fun decodeSize(
     srcW: Int,
@@ -1227,6 +1227,8 @@ private fun decodeSize(
 ): Pair<Int, Int> {
     val sw = if (srcW > 0) srcW else screenW.coerceAtLeast(1)
     val sh = if (srcH > 0) srcH else screenH.coerceAtLeast(1)
+    // 最高档 = 原图：整张原始像素解出来，不按长边也不按面积压
+    if (tier >= FULL_TIER) return sw to sh
     val longTarget = when (tier) {
         1 -> 1400
         2 -> 2400
@@ -1248,27 +1250,6 @@ private fun decodeSize(
         h = (h * k).roundToInt().coerceAtLeast(1)
     }
     return w to h
-}
-
-/**
- * 一张图各自的放大上限 —— 按**屏幕像素**算，不再写死一个倍数。
- *
- * 依据是「这张图还剩多少像素可看」：铺满屏幕后长边约占屏幕长边，所以
- * `原图长边 / 屏幕长边` 就是 1:1 像素映射对应的倍数，再乘 4.6（= 1:1 的 4.6 倍余量，
- * 即原 2.3 倍的两倍）；同时不能超过最高解码档位（[TOP_TIER_LONG]）——
- * 超过它只是把像素拉开，不会更清楚。
- *
- * 屏幕越大 / 原图越小，上限自动变小；长图（1080×8000）能放到看清文字，
- * 而 200×200 的小图不会被无意义地拉到十几倍糊成一片。
- */
-private fun maxZoomFor(photo: Photo?, screenW: Int, screenH: Int): Float {
-    val dispLong = maxOf(screenW, screenH).coerceAtLeast(1).toFloat()
-    val srcW = if (photo != null && photo.width > 0) photo.width else screenW
-    val srcH = if (photo != null && photo.height > 0) photo.height else screenH
-    val srcLong = maxOf(srcW, srcH).toFloat()
-    val cap = minOf(srcLong, TOP_TIER_LONG) / dispLong * 4.6f
-    // 下限 4 倍、上限 64 倍：均为原值（2 / 32）的两倍
-    return cap.coerceIn(4f, 64f)
 }
 
 /** 允许推出屏幕的余量：屏幕短边的 10%，推到这儿就停住 */
