@@ -106,6 +106,8 @@ fun SettingsScreen(
     onOpenLog: () -> Unit = {},
     /** 重新播放「从底部上滑打开设置」的首次引导 */
     onShowDrawerGuide: () -> Unit = {},
+    /** 打开系统设置，把本应用设为图片选图器 / 默认图库 */
+    onSetAsPicker: () -> Unit = {},
     /** 系统返回令牌：父级递增时，若停在二级页就用滑出动画退回一级菜单。 */
     backTick: Int = 0
 ) {
@@ -230,7 +232,8 @@ fun SettingsScreen(
                 onOpenUpdate = { subPage = SubPage.Update },
                 onOpenAbout = { subPage = SubPage.About },
                 onOpenLog = { subPage = SubPage.Log },
-                onShowDrawerGuide = onShowDrawerGuide
+                onShowDrawerGuide = onShowDrawerGuide,
+                onSetAsPicker = onSetAsPicker
             )
         }
 
@@ -364,7 +367,8 @@ private fun SettingsMain(
     onOpenUpdate: () -> Unit,
     onOpenAbout: () -> Unit,
     onOpenLog: () -> Unit,
-    onShowDrawerGuide: () -> Unit
+    onShowDrawerGuide: () -> Unit,
+    onSetAsPicker: () -> Unit
 ) {
     val themeMode by viewModel.themeMode.collectAsState()
     val sortMode by viewModel.sortMode.collectAsState()
@@ -729,6 +733,15 @@ private fun SettingsMain(
                 else "关 · 恢复后日期变为恢复时间",
                 onClick = { viewModel.setRestoreKeepOriginalDate(!restoreKeepDate) },
                 itemKey = "row_restore_date"
+            )
+        }
+        item(key = "row_set_as_picker") {
+            SettingButton(
+                icon = Icons.Filled.PhotoLibrary,
+                title = "设置为选图器",
+                subtitle = "打开系统设置，将本应用设为图片选择器",
+                onClick = onSetAsPicker,
+                itemKey = "row_set_as_picker"
             )
         }
         item(key = "row_diag") {

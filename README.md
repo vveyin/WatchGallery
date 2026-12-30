@@ -4,6 +4,18 @@
 
 ## 更新记录
 
+### v0.151 测试包（self）
+
+**新增 · 大图抽屉「转发」**
+- 底部抽屉新增转发按钮，唤起系统分享面板（`ACTION_SEND` + `Chooser`），带临时读权限
+- 最近删除里的备份文件先经 `FileProvider` 转成 content uri 再转发，避免 7.0+ `FileUriExposedException`
+
+**新增 · 选图器（可被其它应用调用）**
+- Manifest 注册 `ACTION_PICK` / `ACTION_GET_CONTENT`（image/* 及 MediaStore 图片 URI），别的 app 可直接拉起本应用选图
+- 「设置 → 其他功能 → 设置为选图器」：跳转系统默认应用设置（不支持时退到应用详情页）
+- 选图器模式下常驻多选菜单，底部只保留「已选 N 张」与「确定」，去掉退出/删除/加入图集；确定后单选回传 `data`、多选回传 `ClipData + EXTRA_ALLOW_MULTIPLE`，并授予临时读权限；系统返回即取消
+- 选图器模式下自动抑制首次上滑引导、冷启动更新检查与设置抽屉入口，避免打断选图
+
 ### v0.150 测试包（self）
 
 **调整 · 大图查看器放大不设上限**

@@ -187,7 +187,11 @@ fun GalleryScreen(
      */
     settingsPage: @Composable (Flow<Float>) -> Unit = {},
     /** 设置第四屏是否停在一级菜单：进了二级页就关掉横向翻页，免得翻到视频屏 */
-    settingsPageAtRoot: Boolean = true
+    settingsPageAtRoot: Boolean = true,
+    /** 选图器模式：被外部 ACTION_PICK / GET_CONTENT 拉起，底部常驻多选栏且只给「确定」 */
+    pickerMode: Boolean = false,
+    /** 选图器模式点「确定」：把当前选中的图片 uri 返回给调用方 */
+    onPickerConfirm: () -> Unit = {}
 ) {
     val context = LocalContext.current
     // 多选「加入图集」浮层要自己抓一帧当毛玻璃底，需要 window
@@ -987,9 +991,9 @@ fun GalleryScreen(
             }
         }
 
-        // 多选模式：底部操作栏（覆盖在网格之上）。从屏幕下方滑上来，退出时滑回去
+        // 多选模式 / 选图器模式：底部操作栏（覆盖在网格之上）。从屏幕下方滑上来，退出时滑回去
         AnimatedVisibility(
-            visible = selectionMode,
+            visible = selectionMode || pickerMode,
             modifier = Modifier.align(Alignment.BottomCenter),
             enter = slideInVertically(tween(200)) { it } + fadeIn(tween(160)),
             exit = slideOutVertically(tween(150)) { it } + fadeOut(tween(120))
@@ -998,8 +1002,8 @@ fun GalleryScreen(
                 selectedCount = selectedUris.size,
                 onDelete = { viewModel.deleteSelected() },
                 onCancel = { viewModel.exitSelectionMode() },
-                // 只在图片页显示「+ 加入图集」；视频页不显示
-                onAddToCollection = if (pagerState.currentPage == viewModel.PAGE_IMAGES) {
+                // 选图器模式只显示「确定」；普通多选只在图片页显示「+ 加入图集」
+                onAddToCollection = if (!pickerMode && pagerState.currentPage == viewModel.PAGE_IMAGES) {
                     {
                         // 自己抓一帧当前画面做毛玻璃底（不复用大图抽屉那张）
                         window?.let {
@@ -1009,6 +1013,8 @@ fun GalleryScreen(
                         showAddToCollection = true
                     }
                 } else null,
+                pickerMode = pickerMode,
+                onConfirm = if (pickerMode) onPickerConfirm else null,
                 modifier = Modifier
             )
         }
@@ -2393,7 +2399,7 @@ private fun SelectionCheck(checked: Boolean) {
     }
 }
 
-/** 多选模式底部操作栏：已选数量 + 较小的删除按钮 + 取消 */
+/** 多选模式底部操作栏：已选数量 + 较小的删除按钮 + 取消；选图器模式只留「确定」 */
 @Composable
 private fun SelectionBar(
     selectedCount: Int,
@@ -2403,7 +2409,10 @@ private fun SelectionBar(
     /** 非空才显示「加入图集」的 + 按钮。回收站不传，那里就没有这个按钮。 */
     onAddToCollection: (() -> Unit)? = null,
     /** 数量单位：图片是「张」，图集多选传「个图集」。 */
-    unit: String = "张"
+    unit: String = "张",
+    /** 选图器模式：去掉退出/删除/加入图集，只显示「确定」 */
+    pickerMode: Boolean = false,
+    onConfirm: (() -> Unit)? = null
 ) {
     Row(
         modifier = modifier
@@ -2419,44 +2428,56 @@ private fun SelectionBar(
     ) {
         Text("已选 $selectedCount $unit", fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurface)
-        // 加入图集：删除键左边的 + 号
-        if (onAddToCollection != null) {
+        if (pickerMode) {
+            // 选图器模式：只留「确定」，点了把选中的图片返回给调用方
+            Button(
+                onClick = { if (selectedCount > 0) onConfirm?.invoke() },
+                enabled = selectedCount > 0,
+                modifier = Modifier.height(30.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp)
+            ) {
+                Text("确定", style = MaterialTheme.typography.labelMedium)
+            }
+        } else {
+            // 加入图集：删除键左边的 + 号
+            if (onAddToCollection != null) {
+                IconButton(
+                    onClick = onAddToCollection,
+                    enabled = selectedCount > 0,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        Icons.Filled.Add,
+                        contentDescription = "加入图集",
+                        tint = if (selectedCount > 0) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+            // 删除：只留垃圾桶图标
             IconButton(
-                onClick = onAddToCollection,
+                onClick = onDelete,
                 enabled = selectedCount > 0,
                 modifier = Modifier.size(32.dp)
             ) {
                 Icon(
-                    Icons.Filled.Add,
-                    contentDescription = "加入图集",
-                    tint = if (selectedCount > 0) MaterialTheme.colorScheme.primary
+                    Icons.Filled.Delete,
+                    contentDescription = "删除",
+                    tint = if (selectedCount > 0) MaterialTheme.colorScheme.error
                     else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
                     modifier = Modifier.size(19.dp)
                 )
             }
-        }
-        // 删除：只留垃圾桶图标
-        IconButton(
-            onClick = onDelete,
-            enabled = selectedCount > 0,
-            modifier = Modifier.size(32.dp)
-        ) {
-            Icon(
-                Icons.Filled.Delete,
-                contentDescription = "删除",
-                tint = if (selectedCount > 0) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                modifier = Modifier.size(19.dp)
-            )
-        }
-        // 取消：标准返回箭头
-        IconButton(onClick = onCancel, modifier = Modifier.size(32.dp)) {
-            Icon(
-                Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "返回",
-                tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(19.dp)
-            )
+            // 取消：标准返回箭头
+            IconButton(onClick = onCancel, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "返回",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
         }
     }
 }

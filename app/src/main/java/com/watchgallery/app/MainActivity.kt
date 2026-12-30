@@ -1,10 +1,14 @@
 package com.watchgallery.app
 
+import android.content.ClipData
 import android.content.Context
+import android.content.Intent
 import android.graphics.Rect
 import android.hardware.input.InputManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -79,6 +83,15 @@ class MainActivity : ComponentActivity() {
         CrashLogger.log(this, "MainActivity.onCreate start (crashedLastTime=$crashedLastTime)")
         applyCrownPrefs()
 
+        // 选图器模式：被其它应用用 ACTION_PICK / ACTION_GET_CONTENT 拉起时，
+        // 常驻多选（底部只有「确定」），并直接落在图片页
+        val pickerMode = intent?.action == Intent.ACTION_PICK ||
+            intent?.action == Intent.ACTION_GET_CONTENT
+        if (pickerMode) {
+            viewModel.enterPickerMode()
+            viewModel.setCurrentPage(viewModel.PAGE_IMAGES)
+        }
+
         // 沉浸式全屏
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -120,11 +133,60 @@ class MainActivity : ComponentActivity() {
                     AppNavigation(
                         viewModel,
                         onCrownPrefsChanged = { applyCrownPrefs() },
-                        onRebuild = { recreate() }
+                        onRebuild = { recreate() },
+                        pickerMode = pickerMode,
+                        onPickerConfirm = {
+                            val uris = viewModel.selectedUris.value.mapNotNull { s ->
+                                runCatching { Uri.parse(s) }.getOrNull()
+                            }
+                            finishWithPickerResult(uris)
+                        },
+                        onPickerCancel = {
+                            setResult(RESULT_CANCELED)
+                            finish()
+                        },
+                        onSetAsPicker = { openSetAsPickerSettings() }
                     )
                 }
             }
         }
+    }
+
+    /** 选图器模式点「确定」：把选中的图片 uri 返回给调用方（单选 data、多选 ClipData） */
+    private fun finishWithPickerResult(uris: List<Uri>) {
+        if (uris.isEmpty()) {
+            viewModel.showToast("请先选择图片")
+            return
+        }
+        val result = Intent().addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (uris.size == 1) {
+            result.data = uris[0]
+        } else {
+            val clip = ClipData.newUri(contentResolver, "selected_images", uris[0])
+            for (u in uris.drop(1)) clip.addItem(ClipData.Item(u))
+            result.clipData = clip
+            result.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        setResult(RESULT_OK, result)
+        finish()
+    }
+
+    /** 「设置为选图器」：打开系统默认应用设置，由用户把本应用设为图片选图器 */
+    private fun openSetAsPickerSettings() {
+        val opened = runCatching {
+            startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+        }.isSuccess
+        if (!opened) {
+            runCatching {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            }
+        }
+        viewModel.showToast("在系统设置里把 WatchGallery 设为图片选择器")
     }
 
     override fun onResume() {
@@ -275,7 +337,12 @@ class MainActivity : ComponentActivity() {
 private fun AppNavigation(
     viewModel: GalleryViewModel,
     onCrownPrefsChanged: () -> Unit,
-    onRebuild: () -> Unit
+    onRebuild: () -> Unit,
+    /** 选图器模式：常驻多选，底部只给「确定」 */
+    pickerMode: Boolean = false,
+    onPickerConfirm: () -> Unit = {},
+    onPickerCancel: () -> Unit = {},
+    onSetAsPicker: () -> Unit = {}
 ) {
     // 统一的黑药丸提示（清除定时在 setContent 里）
     val deleteToast by viewModel.deleteToast.collectAsState()
@@ -394,7 +461,7 @@ private fun AppNavigation(
     var showDrawerGuide by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         val sp = context.getSharedPreferences("watch_gallery", android.content.Context.MODE_PRIVATE)
-        if (!sp.getBoolean("drawer_guide_shown", false)) {
+        if (!sp.getBoolean("drawer_guide_shown", false) && !pickerMode) {
             showDrawerGuide = true
             sp.edit().putBoolean("drawer_guide_shown", true).apply()
         }
@@ -516,8 +583,9 @@ private fun AppNavigation(
     // 图集详情是相册内部的二级菜单（不在导航栈里），返回键要先退回图集列表。
     // 这一条必须放在**导航层**、且排在 backStack 之后判断：从图集里点开的大图
     // 栈深 >1，那次返回该关的是大图，而不是把背后的图集也一起关掉。
-    BackHandler(enabled = useSystemBack) {
+    BackHandler(enabled = useSystemBack || pickerMode) {
         when {
+            pickerMode -> onPickerCancel()
             settingsOpen -> {
                 if (settingsAtRoot) {
                     // 设置一级菜单：收起抽屉
@@ -567,7 +635,7 @@ private fun AppNavigation(
             // 回到主界面之后 1 秒再演，别和翻页 / 抽屉收起挤在一起。
             // 这 1 秒里要是用户已经自己上滑打开了抽屉，就别再盖一层引导。
             delay(1000)
-            if (!settingsOpen) showDrawerGuide = true
+            if (!settingsOpen && !pickerMode) showDrawerGuide = true
         }
     }
 
@@ -606,6 +674,7 @@ private fun AppNavigation(
     //  - 从后台回到前台不会重建 Activity，天然不触发；
     //  - Activity 因配置变化重建时，进程级标记已经置位，也不会重复检查。
     LaunchedEffect(Unit) {
+        if (pickerMode) return@LaunchedEffect
         if (LaunchUpdateCheck.ran) return@LaunchedEffect
         LaunchUpdateCheck.ran = true
         // ① 先判断有没有网：没网就完全静默，什么都不提示
@@ -701,8 +770,8 @@ private fun AppNavigation(
                             navigate(Screen.Video)
                         }
                     },
-                    onOpenSettings = { if (tapAllowed()) openSettings() },
-                    onCheckUpdate = { if (tapAllowed()) navigate(Screen.Update) },
+                    onOpenSettings = { if (tapAllowed() && !pickerMode) openSettings() },
+                    onCheckUpdate = { if (tapAllowed() && !pickerMode) navigate(Screen.Update) },
                     // 设置做成第四屏时的内容：与抽屉里那份是同一个 SettingsScreen。
                     // 第四屏是**一页**，不是浮层：底就是普通页面底色（纯色），
                     // 不铺毛玻璃 —— 一页设置后面透出相册的糊影，看着又脏又乱。
@@ -723,11 +792,14 @@ private fun AppNavigation(
                                 onSubPageChanged = { settingsAtRoot = it },
                                 onOpenTrash = { openTrash() },
                                 onShowDrawerGuide = { showDrawerGuide = true },
+                                onSetAsPicker = onSetAsPicker,
                                 backTick = settingsBackTick
                             )
                         }
                     },
-                    settingsPageAtRoot = settingsAtRoot
+                    settingsPageAtRoot = settingsAtRoot,
+                    pickerMode = pickerMode,
+                    onPickerConfirm = onPickerConfirm
                 )
                 is Screen.Viewer -> {
                     val cp = currentPhoto
@@ -970,6 +1042,7 @@ private fun AppNavigation(
                     closeSettings()
                     showDrawerGuide = true
                 },
+                onSetAsPicker = onSetAsPicker,
                 backTick = settingsBackTick
                 )
             }

@@ -1,6 +1,9 @@
 package com.watchgallery.app.ui
 
 import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.SystemClock
 import android.text.format.DateFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -51,6 +54,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.Button
@@ -100,7 +104,9 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImagePainter
 import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
+import androidx.core.content.FileProvider
 import com.watchgallery.app.data.Photo
+import java.io.File
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -802,6 +808,36 @@ fun PhotoViewerScreen(
                     }
                 }
 
+                // 转发：唤起系统分享面板（ACTION_SEND + CHOOSER）。
+                // content uri（MediaStore）直接带读权限发出；最近删除里是应用 filesDir 的
+                // file uri，先过 FileProvider 转成 content uri，否则 7.0+ 会 FileUriExposedException。
+                item(key = "viewer_share") {
+                    OutlinedButton(
+                        onClick = {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = photo.mimeType.ifBlank {
+                                    if (photo.isVideo) "video/*" else "image/*"
+                                }
+                                putExtra(Intent.EXTRA_STREAM, shareableUri(context, photo.uri))
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            runCatching {
+                                context.startActivity(Intent.createChooser(send, "转发图片"))
+                            }.onFailure {
+                                viewModel.showToast("没有可用的转发应用")
+                            }
+                        },
+                        modifier = Modifier
+                            .widthIn(min = 118.dp)
+                            .height(34.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp)
+                    ) {
+                        Icon(Icons.Filled.Share, null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("转发", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+
                 // 加入图集：放在「详细信息」下面一行。
                 // 最近删除里不显示：那里是备份文件（file uri），恢复后 uri 会变，
                 // 记进去的成员会立刻失效。
@@ -1209,6 +1245,20 @@ internal fun RenameDialog(
 
 /** 循环取下标（翻页到头会绕回另一端） */
 private fun wrapIndex(i: Int, n: Int): Int = if (n <= 0) 0 else ((i % n) + n) % n
+
+/**
+ * 转发前的 uri 归一化：MediaStore 的 content uri 直接用；应用内备份文件的 file uri
+ * 必须经 FileProvider 转成 content uri 并授予临时读权限，接收方才读得到。
+ */
+private fun shareableUri(context: Context, uri: Uri): Uri {
+    if (uri.scheme != "file") return uri
+    val path = uri.path ?: return uri
+    val file = File(path)
+    if (!file.exists()) return uri
+    return runCatching {
+        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    }.getOrElse { uri }
+}
 
 /**
  * 按「原图长宽比 + 缩放档位」算解码尺寸。

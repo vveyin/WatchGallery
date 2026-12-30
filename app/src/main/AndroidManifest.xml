@@ -67,6 +67,27 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:mimeType="image/*" />
             </intent-filter>
+            <!-- 选图器：供其它应用调用选择图片（ACTION_PICK / ACTION_GET_CONTENT） -->
+            <intent-filter>
+                <action android:name="android.intent.action.PICK" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <!-- 兼容 Intent(ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI) 这种不带 mimeType 的调用 -->
+            <intent-filter>
+                <action android:name="android.intent.action.PICK" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data
+                    android:host="media"
+                    android:pathPrefix="/external/images"
+                    android:scheme="content" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.GET_CONTENT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.OPENABLE" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
         </activity>
     </application>
 

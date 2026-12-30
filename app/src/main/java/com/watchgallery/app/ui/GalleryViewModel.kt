@@ -1032,6 +1032,13 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     fun consumePendingUpdate() { _pendingUpdate.value = null }
 
     // ── 多选状态 ──
+    /**
+     * 选图器模式：被外部 ACTION_PICK / ACTION_GET_CONTENT 拉起。
+     * 常驻多选，底部操作栏只剩「确定」；确定后把选中的 uri 返回给调用方。
+     */
+    private val _pickerMode = MutableStateFlow(false)
+    val pickerMode: StateFlow<Boolean> = _pickerMode
+
     /** 是否处于多选模式 */
     private val _selectionMode = MutableStateFlow(false)
     val selectionMode: StateFlow<Boolean> = _selectionMode
@@ -1040,12 +1047,29 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     private val _selectedUris = MutableStateFlow<Set<String>>(emptySet())
     val selectedUris: StateFlow<Set<String>> = _selectedUris
 
+    fun enterPickerMode() {
+        _pickerMode.value = true
+        _selectionMode.value = true
+        _selectedUris.value = emptySet()
+    }
+
+    fun exitPickerMode() {
+        _pickerMode.value = false
+        _selectionMode.value = false
+        _selectedUris.value = emptySet()
+    }
+
     fun enterSelectionMode(uri: String) {
         _selectionMode.value = true
         _selectedUris.value = setOf(uri)
     }
 
     fun exitSelectionMode() {
+        // 选图器模式下多选不能退出，只清空选择（底部没有取消键，这是兜底）
+        if (_pickerMode.value) {
+            _selectedUris.value = emptySet()
+            return
+        }
         _selectionMode.value = false
         _selectedUris.value = emptySet()
     }
